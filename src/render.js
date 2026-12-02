@@ -1,8 +1,13 @@
 // Dibujo con Canvas 2D: terreno en bloques cacheados, cintas y edificios con
 // recorte a lo visible y nivel de detalle según el zoom.
 import { TILE, BUILDINGS, UPS, RECIPES, MINE_RANGE } from './config.js';
-import { T_RUST, T_MARSH, T_WATER } from './world.js';
-import { S, BELT_FRAMES } from './sprites.js';
+import { T_RUST, T_MARSH, T_WATER, T_SOIL } from './world.js';
+import { S, BELT_FRAMES, buildDoodads } from './sprites.js';
+
+// Altura aparente de cada tipo (px a zoom 1) para su sombra proyectada.
+const HEIGHT = { miner: 12, furnace: 16, crafter: 18, chest: 7, splitter: 6, pump: 9, boiler: 16, generator: 20, solar: 5, battery: 13,
+  refinery: 30, fuelgen: 14, reactor: 34, hub: 26, port: 8, launcher: 24, underground: 6, inserter: 5 };
+const CACHE_MAX = 48;
 import { fbm, hash2 } from './noise.js';
 import { DX, DY } from './sim.js';
 
@@ -21,6 +26,8 @@ export class Renderer {
     this.cam = { x: 0, y: 0, z: 1 };
     this.chunks = new Map();
     this.ground = new Map();
+    this.doodads = new Map();
+    this.dd = buildDoodads();
     this.particles = [];
     this.floaters = [];
     this.fogCanvas = document.createElement('canvas');
@@ -30,7 +37,7 @@ export class Renderer {
     this.resize();
   }
 
-  setGame(game) { this.game = game; this.fogRect = null; this.miniRect = null; this.chunks.clear(); this.ground.clear(); this.fogDirty = true; this.miniDirty = true; this.particles = []; this.floaters = []; }
+  setGame(game) { this.game = game; this.fogRect = null; this.miniRect = null; this.chunks.clear(); this.ground.clear(); this.doodads.clear(); this.fogDirty = true; this.miniDirty = true; this.particles = []; this.floaters = []; }
 
   resize() {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -69,7 +76,8 @@ export class Renderer {
   groundChunk(cx, cy) {
     const key = cy * 1000 + cx;
     let c = this.ground.get(key);
-    if (c) return c;
+    if (c) { this.ground.delete(key); this.ground.set(key, c); return c; }
+    if (this.ground.size >= CACHE_MAX) this.ground.delete(this.ground.keys().next().value);
     if (this.budget <= 0) return null; // se genera en un frame posterior
     this.budget--;
     c = document.createElement('canvas');
@@ -79,7 +87,7 @@ export class Renderer {
     const img = x.createImageData(CH * TP, CH * TP);
     const d = img.data;
     const seed = world.seed;
-    const rowJ = new Float32Array((CH * TP / 2) * 4);
+    const rowJ = new Float32Array((CH * TP / 2) * 6);
     const N = CH * TP;
     let jx = 0, jy = 0, n1 = 0, crack = 0;
     for (let py = 0; py < N; py++) {
@@ -89,12 +97,26 @@ export class Renderer {
         const bi = px >> 1;
         if ((py & 1) === 0 && (px & 1) === 0) {
           const bx = cx * CH + (px + 1) / TP, by = cy * CH + (py + 1) / TP;
-          rowJ[bi * 4] = bx + (fbm(bx / 2.5, by / 2.5, seed + 3, 2) - 0.5) * 1.4;
-          rowJ[bi * 4 + 1] = by + (fbm(bx / 2.5, by / 2.5, seed + 9, 2) - 0.5) * 1.4;
-          rowJ[bi * 4 + 2] = fbm(bx / 6, by / 6, seed + 50, 3);
-          rowJ[bi * 4 + 3] = fbm(bx / 1.3, by / 1.3, seed + 77, 2);
+          const o6 = bi * 6;
+          rowJ[o6] = bx + (fbm(bx / 2.5, by / 2.5, seed + 3, 2) - 0.5) * 1.4;
+          rowJ[o6 + 1] = by + (fbm(bx / 2.5, by / 2.5, seed + 9, 2) - 0.5) * 1.4;
+          rowJ[o6 + 2] = fbm(bx / 6, by / 6, seed + 50, 3);
+          rowJ[o6 + 3] = fbm(bx / 1.3, by / 1.3, seed + 77, 2);
+          // relieve: luz desde arriba a la izquierda sobre un campo de alturas suave
+          const hA = fbm((bx - 0.8) / 9, (by - 0.8) / 9, seed + 200, 3), hB = fbm((bx + 0.8) / 9, (by + 0.8) / 9, seed + 200, 3);
+          rowJ[o6 + 4] = Math.max(-0.13, Math.min(0.13, (hB - hA) * 3.2));
+          // orilla: ¿hay tierra y agua cerca?
+          const jxx = rowJ[o6], jyy = rowJ[o6 + 1];
+          let land = 0, wat = 0;
+          for (const [ox, oy] of [[-0.9, 0], [0.9, 0], [0, -0.9], [0, 0.9]]) {
+            const qx = Math.max(0, Math.min(world.w - 1, Math.floor(jxx + ox))), qy = Math.max(0, Math.min(world.h - 1, Math.floor(jyy + oy)));
+            if (world.terrain[qy * world.w + qx] === T_WATER) wat++; else land++;
+          }
+          rowJ[o6 + 5] = land * 5 + wat;
         }
-        jx = rowJ[bi * 4]; jy = rowJ[bi * 4 + 1]; n1 = rowJ[bi * 4 + 2]; crack = rowJ[bi * 4 + 3];
+        const o6 = bi * 6;
+        jx = rowJ[o6]; jy = rowJ[o6 + 1]; n1 = rowJ[o6 + 2]; crack = rowJ[o6 + 3];
+        const relief = rowJ[o6 + 4], nb = rowJ[o6 + 5], landN = (nb / 5) | 0, watN = nb % 5;
         const tx = Math.max(0, Math.min(world.w - 1, Math.floor(jx)));
         const ty = Math.max(0, Math.min(world.h - 1, Math.floor(jy)));
         const t = world.terrain[ty * world.w + tx];
@@ -102,7 +124,9 @@ export class Renderer {
         let r, g, b;
         if (t === T_WATER) {
           const ripple = Math.sin((gx + gy) * 2.2 + n1 * 8) * 0.5 + 0.5;
-          r = 14 + ripple * 8; g = 34 + ripple * 14 + n1 * 18; b = 46 + ripple * 18 + n1 * 20;
+          const deep = landN ? 1 : 0.7;
+          r = (14 + ripple * 8) * deep; g = (34 + ripple * 14 + n1 * 18) * deep; b = (46 + ripple * 18 + n1 * 20) * deep;
+          if (landN) { const foam = 0.12 + ripple * 0.12 + (n2 - 0.5) * 0.1; r += 70 * foam; g += 90 * foam; b += 90 * foam; }
         } else {
           if (t === T_RUST) { r = 86; g = 58; b = 46; }
           else if (t === T_MARSH) { r = 44; g = 60; b = 62; }
@@ -110,6 +134,9 @@ export class Renderer {
           const v = (n1 - 0.5) * 56 + (n2 - 0.5) * 12;
           r += v; g += v * 0.95; b += v * 0.9;
           if (crack > 0.48 && crack < 0.495) { r *= 0.8; g *= 0.8; b *= 0.8; }
+          const lit = 1 + relief;
+          r *= lit; g *= lit; b *= lit;
+          if (watN) { r *= 0.82; g *= 0.84; b *= 0.86; } // tierra húmeda junto al agua
         }
         const i = (py * N + px) * 4;
         d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
@@ -144,11 +171,43 @@ export class Renderer {
     return c;
   }
 
+  // Decoración con volumen de un bloque (rocas, cristales, hongos, árboles). Se calcula una vez.
+  doodadList(cx, cy) {
+    const key = cy * 1000 + cx;
+    let list = this.doodads.get(key);
+    if (list) return list;
+    list = [];
+    const w = this.game.world, seed = w.seed, dd = this.dd, sp = w.spawn;
+    for (let ty = 0; ty < CH; ty++) for (let tx = 0; tx < CH; tx++) {
+      const gx = cx * CH + tx, gy = cy * CH + ty;
+      if (!w.inside(gx, gy)) continue;
+      const k = w.idx(gx, gy), t = w.terrain[k];
+      if (t === T_WATER || w.resource[k]) continue;
+      if (Math.abs(gx - sp.x - 1) < 6 && Math.abs(gy - sp.y - 1) < 6) continue;
+      const h = hash2(gx, gy, seed + 911);
+      const v = (hash2(gx, gy, seed + 912) * 4) | 0;
+      const jx = gx + 0.2 + hash2(gx, gy, 3) * 0.6, jy = gy + 0.2 + hash2(gx, gy, 4) * 0.6;
+      let img = null, sz = 1;
+      if ((t === T_MARSH && h < 0.022) || (t === T_SOIL && h < 0.005)) { img = dd.tree[v % 3]; sz = 2.6 + hash2(gx, gy, 7) * 1.2; }
+      else if (h < 0.05) { img = (t === T_RUST ? dd.rockRust : dd.rock)[v]; sz = 0.8 + hash2(gx, gy, 5) * 0.7; }
+      else if (h < 0.085) {
+        img = t === T_MARSH ? dd.fungusMarsh[v] : t === T_RUST ? dd.crystalRust[v] : (h < 0.065 ? dd.crystal[v] : dd.fungus[v]);
+        sz = 0.9 + hash2(gx, gy, 6) * 0.5;
+      }
+      if (img) list.push({ k, x: jx, y: jy, img, sz });
+    }
+    list.sort((a, b) => a.y - b.y);
+    this.doodads.set(key, list);
+    if (this.doodads.size > 400) this.doodads.delete(this.doodads.keys().next().value);
+    return list;
+  }
+
   // Bloque final = suelo + yacimientos (se recompone barato cuando uno se agota).
   chunk(cx, cy) {
     const key = cy * 1000 + cx;
     let c = this.chunks.get(key);
-    if (c) return c;
+    if (c) { this.chunks.delete(key); this.chunks.set(key, c); return c; }
+    if (this.chunks.size >= CACHE_MAX) this.chunks.delete(this.chunks.keys().next().value);
     const g = this.groundChunk(cx, cy);
     if (!g) return null;
     c = document.createElement('canvas');
@@ -268,6 +327,28 @@ export class Renderer {
       }
     }
 
+    // decoración con volumen
+    if (detail) {
+      const grid0 = game.grid, ex = world.explored;
+      for (let cy = Math.floor(y0 / CH); cy <= Math.floor(y1 / CH); cy++) {
+        for (let cx = Math.floor(x0 / CH); cx <= Math.floor(x1 / CH); cx++) {
+          for (const o of this.doodadList(cx, cy)) {
+            if (o.x < x0 - 2 || o.x > x1 + 2 || o.y < y0 - 2 || o.y > y1 + 2) continue;
+            if (grid0[o.k] >= 0 || !ex[o.k]) continue;
+            if (o.sz > 2) {
+              // árbol grande: no lo dibujes si toca un edificio
+              let hit = false;
+              const tx0 = Math.floor(o.x), ty0 = Math.floor(o.y);
+              for (let j = -1; j <= 1 && !hit; j++) for (let i = -1; i <= 1; i++) { const q = grid0[(ty0 + j) * world.w + tx0 + i]; if (q >= 0) { hit = true; break; } }
+              if (hit) continue;
+            }
+            const s2 = o.sz * TILE * 1.5;
+            ctx.drawImage(o.img, o.x * TILE - s2 * 0.44, o.y * TILE - s2 * 0.44, s2, s2);
+          }
+        }
+      }
+    }
+
     // guía del tutorial sobre el terreno
     if (state.guide) {
       const g = state.guide;
@@ -303,7 +384,7 @@ export class Renderer {
           continue;
         }
         beltCount++;
-        const tier = e.type === 'cinta2' ? 2 : 1;
+        const tier = e.def.tier || 1;
         if (detail) {
           const f = ((t * e.def.speed * 4 * BELT_FRAMES) | 0) % BELT_FRAMES;
           const img = e.curveIn >= 0 ? sp.curve[tier][e.dir][((e.curveIn - e.dir + 4) % 4) === 1 ? 0 : 1][f] : sp.belt[tier][e.dir][f];
@@ -311,7 +392,7 @@ export class Renderer {
         } else {
           ctx.fillStyle = '#2f3235';
           ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
-          ctx.fillStyle = tier === 2 ? '#6d4aa8' : '#2f8478';
+          ctx.fillStyle = tier === 3 ? '#a8402e' : tier === 2 ? '#6d4aa8' : '#2f8478';
           if (e.dir & 1) ctx.fillRect(x * TILE + 13, y * TILE, 6, TILE);
           else ctx.fillRect(x * TILE, y * TILE + 13, TILE, 6);
         }
@@ -350,30 +431,53 @@ export class Renderer {
     // zonas de energía al colocar algo eléctrico
     const tdef = state.tool && BUILDINGS[state.tool];
     const sel0 = state.selected;
-    if ((tdef && (tdef.power || tdef.output || tdef.kind === 'pole' || tdef.kind === 'battery')) || (sel0 && (sel0.kind === 'pole' || sel0.def.power))) {
-      ctx.fillStyle = 'rgba(90,160,255,0.10)';
-      ctx.strokeStyle = 'rgba(90,160,255,0.35)';
+    if (state.showPower || (tdef && (tdef.power || tdef.output || tdef.kind === 'pole' || tdef.kind === 'battery')) || (sel0 && (sel0.kind === 'pole' || sel0.def.power))) {
       ctx.lineWidth = 1 / cam.z;
       for (const e of game.machines) {
         if (e.kind !== 'pole' && e.kind !== 'hub') continue;
         const r = e.def.supply;
         const ax = (e.x - r) * TILE, ay = (e.y - r) * TILE, sz = (e.size + 2 * r) * TILE;
         if (ax > (x1 + 1) * TILE || ay > (y1 + 1) * TILE || ax + sz < x0 * TILE || ay + sz < y0 * TILE) continue;
+        // en la vista de red, cada red tiene su color
+        const hue = state.showPower && e.net ? (200 + e.net.id * 67) % 360 : 215;
+        const bad = state.showPower && e.net && e.net.ratio < 0.999;
+        ctx.fillStyle = bad ? 'rgba(255,90,74,0.13)' : `hsla(${hue},80%,60%,0.11)`;
+        ctx.strokeStyle = bad ? 'rgba(255,90,74,0.45)' : `hsla(${hue},80%,65%,0.4)`;
         ctx.fillRect(ax, ay, sz, sz);
         ctx.strokeRect(ax, ay, sz, sz);
       }
+    }
+    // sombras proyectadas (luz desde arriba a la izquierda), antes que los edificios
+    big.sort((a, b) => (a.y + a.size) - (b.y + b.size));
+    if (detail) {
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath();
+      for (const e of big) {
+        let h = HEIGHT[e.kind];
+        if (e.type === 'torre') h = 46;
+        if (!h) continue;
+        const s = e.size * TILE - 4, px = e.x * TILE + 2, py = e.y * TILE + 2;
+        const dx = h * 0.75, dy = h * 0.9;
+        ctx.moveTo(px + s, py); ctx.lineTo(px + s + dx, py + dy); ctx.lineTo(px + s + dx, py + s + dy);
+        ctx.lineTo(px + dx, py + s + dy); ctx.lineTo(px, py + s); ctx.lineTo(px + s, py + s); ctx.closePath();
+      }
+      ctx.fill();
     }
     for (const e of big) {
       if (e.kind === 'pipe') continue;
       const s = e.size * TILE;
       const px = e.x * TILE, py = e.y * TILE;
-      if (e.kind === 'pole') { ctx.drawImage(this.sp.pole, px, py, s, s); continue; }
+      if (e.kind === 'pole') { ctx.drawImage(e.type === 'torre' ? this.sp.tower : this.sp.pole, px, py, s, s); continue; }
+      if (e.kind === 'lamp') { ctx.drawImage(this.sp.lamp, px, py, s, s); continue; }
       if (e.kind === 'inserter') { this.drawInserter(e, detail); this.filterIcon(e, detail); continue; }
       if (e.kind === 'underground') { this.drawTunnel(e, detail, state); continue; }
       if (e.kind === 'splitter') { ctx.drawImage(sp.splitter[e.dir], px, py, s, s); this.filterIcon(e, detail); if (e.prio && detail) { ctx.fillStyle = '#f2c14a'; ctx.beginPath(); ctx.arc(px + s / 2 + DX[e.dir] * 11, py + s / 2 + DY[e.dir] * 11, 3, 0, 7); ctx.fill(); } continue; }
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      ctx.fillRect(px + 5, py + 7, s - 4, s - 4);
       ctx.drawImage(this.buildingSprite(e, t), px, py, s, s);
+      if (e.def.upgradeOf && detail) {
+        // marca de mejora (Mk2)
+        ctx.fillStyle = '#d8503a';
+        ctx.beginPath(); ctx.moveTo(px + 4, py + 4); ctx.lineTo(px + 16, py + 4); ctx.lineTo(px + 4, py + 16); ctx.closePath(); ctx.fill();
+      }
       // efectos de trabajo
       if (e.status === 'work' && Math.random() < dt * 6) {
         if (e.kind === 'furnace' || e.kind === 'boiler' || e.kind === 'fuelgen') this.puff(px + 14, py + 14, 'smoke');
@@ -426,6 +530,32 @@ export class Renderer {
       }
     }
     this.stats = { belts: beltCount, big: big.length };
+
+    // vista de red: máquinas eléctricas sin conectar
+    if (state.showPower) {
+      ctx.strokeStyle = '#ff5a4a'; ctx.lineWidth = 3 / cam.z;
+      for (const e of big) {
+        if (!e.def.power || e.net) continue;
+        ctx.strokeRect(e.x * TILE + 2, e.y * TILE + 2, e.size * TILE - 4, e.size * TILE - 4);
+      }
+    }
+
+    // marcadores del mapa
+    for (const m of game.markers || []) {
+      if (m.x < x0 - 6 || m.x > x1 + 6 || m.y < y0 - 6 || m.y > y1 + 6) continue;
+      const mx = (m.x + 0.5) * TILE, my = (m.y + 0.5) * TILE;
+      const k = 1 / Math.max(0.5, cam.z);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(mx + 3 * k, my + 2 * k, 6 * k, 3 * k, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = m.color;
+      ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(mx - 7 * k, my - 14 * k); ctx.arc(mx, my - 17 * k, 8 * k, Math.PI * 0.8, Math.PI * 0.2); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(mx, my - 17 * k, 3 * k, 0, 7); ctx.fill();
+      if (m.name) {
+        ctx.font = `bold ${13 * k}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        const tw = ctx.measureText(m.name).width;
+        ctx.fillStyle = 'rgba(15,17,19,0.8)'; ctx.fillRect(mx - tw / 2 - 4 * k, my - 46 * k, tw + 8 * k, 18 * k);
+        ctx.fillStyle = m.color; ctx.fillText(m.name, mx, my - 30 * k);
+      }
+    }
 
     // cables entre postes
     ctx.lineWidth = 1.6;
@@ -548,6 +678,13 @@ export class Renderer {
       ctx.globalCompositeOperation = 'lighter';
       const a = (1 - light) * 0.5;
       for (const e of big) {
+        if (e.kind === 'lamp' && e.status === 'work') {
+          const cx = (e.x + 0.5) * TILE, cy = (e.y + 0.5) * TILE, r = 7 * TILE;
+          const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
+          g.addColorStop(0, `rgba(255,230,170,${a * 1.3})`); g.addColorStop(0.5, `rgba(255,210,140,${a * 0.5})`); g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+          continue;
+        }
         const warm = (e.kind === 'furnace' || e.kind === 'boiler') && e.status === 'work';
         const lamp = e.kind === 'hub' || (e.status === 'work' && e.kind !== 'solar');
         if (!warm && !lamp) continue;
@@ -723,13 +860,14 @@ export class Renderer {
       case 'crafter': return e.type === 'prensa' ? sp.press[e.dir][a % 8] : e.type === 'refineria' ? sp.refinery[e.dir][a % 6] : e.type === 'centrifugadora' ? sp.centrifuge[e.dir][a % 8] : sp.assembler[e.dir][a % 12];
       case 'reactor': return e.status === 'work' ? sp.reactor.on[((t * 6) | 0) % 6] : sp.reactor.off;
       case 'fuelgen': return sp.fuelgen[e.status === 'work' ? ((t * 10) | 0) % 2 : 0];
-      case 'chest': return sp.chest;
+      case 'chest': return e.type === 'caja2' ? sp.chest2 : sp.chest;
+      case 'lamp': return sp.lamp;
       case 'port': return sp.port;
       case 'inserter': return sp.inserter[e.dir];
       case 'underground': return sp.tunnel[e.mode || 'in'][e.dir];
       case 'launcher': return sp.launcher[e.status === 'work' ? Math.min(5, Math.round(e.charge * 5 + (Math.sin(t * 8) > 0 ? 0.4 : 0))) : e.mods > 0 ? 1 : 0];
       case 'splitter': return sp.splitter[e.dir];
-      case 'pole': return sp.pole;
+      case 'pole': return e.type === 'torre' ? sp.tower : sp.pole;
       case 'pump': return sp.pump[e.status === 'idle' ? 0 : ((t * 12) | 0) % 8];
       case 'boiler': return e.status === 'work' ? sp.boiler.on[e.dir][((t * 8) | 0) % 6] : sp.boiler.off[e.dir];
       case 'generator': return sp.generator[e.status === 'work' ? ((t * 20) | 0) % 12 : 0];
@@ -747,7 +885,7 @@ export class Renderer {
     ctx.globalAlpha = 0.6;
     const fake = { kind: def.kind, type: g.type, dir: g.dir, status: 'idle' };
     if (def.kind === 'pipe') { ctx.globalAlpha = 0.6; ctx.fillStyle = '#5a5e63'; ctx.beginPath(); ctx.arc((g.x + 0.5) * TILE, (g.y + 0.5) * TILE, 8, 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
-    const img = def.kind === 'pipe' ? null : def.kind === 'belt' ? sp.belt[g.type === 'cinta2' ? 2 : 1][g.dir][0] : this.buildingSprite(fake, 0);
+    const img = def.kind === 'pipe' ? null : def.kind === 'belt' ? sp.belt[def.tier || 1][g.dir][0] : this.buildingSprite(fake, 0);
     if (img) ctx.drawImage(img, g.x * TILE, g.y * TILE, s, s);
     ctx.globalAlpha = 1;
     ctx.fillStyle = g.ok ? 'rgba(80,220,150,0.25)' : 'rgba(240,70,60,0.35)';
@@ -836,6 +974,7 @@ export class Renderer {
     x.fillStyle = '#fff';
     x.beginPath(); x.arc(d.x, d.y, 2.5, 0, 7); x.fill();
     if (state.guide) { x.strokeStyle = '#4fd1bd'; x.beginPath(); x.arc(state.guide.x, state.guide.y, 4, 0, 7); x.stroke(); }
+    for (const m of g.markers || []) { x.fillStyle = m.color; x.fillRect(m.x - 2, m.y - 2, 5, 5); }
     x.restore();
   }
 }

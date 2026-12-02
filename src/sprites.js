@@ -5,6 +5,7 @@ import { hash2 } from './noise.js';
 
 export const S = 64; // resolución de sprite por casilla
 export const BELT_FRAMES = 16;
+const BELT_ACCENT = { 1: '#3fa89a', 2: '#8a5cd6', 3: '#d8503a' };
 
 function canvas(w, h) {
   const c = document.createElement('canvas');
@@ -37,15 +38,21 @@ const clamp = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
 
 function metalPlate(ctx, x, y, w, h, base = '#5a5e63', edge = '#2b2e31') {
   const g = ctx.createLinearGradient(x, y, x + w, y + h);
-  g.addColorStop(0, lighten(base, 18));
-  g.addColorStop(1, lighten(base, -14));
+  g.addColorStop(0, lighten(base, 22));
+  g.addColorStop(1, lighten(base, -16));
   ctx.fillStyle = edge;
   ctx.fillRect(x, y, w, h);
+  // caras laterales (volumen): abajo y derecha más oscuras, arriba e izquierda con brillo
+  const bv = Math.max(3, Math.min(7, w / 18));
+  ctx.fillStyle = lighten(base, -38);
+  ctx.fillRect(x + 2, y + h - bv - 2, w - 4, bv);
+  ctx.fillStyle = lighten(base, -30);
+  ctx.fillRect(x + w - bv - 2, y + 2, bv, h - 4);
   ctx.fillStyle = g;
-  ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
-  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x + 2.5, y + 2.5, w - 5, h - 5);
+  ctx.fillRect(x + 2, y + 2, w - 4 - bv, h - 4 - bv);
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  ctx.fillRect(x + 2, y + 2, w - 4 - bv, 2);
+  ctx.fillRect(x + 2, y + 2, 2, h - 4 - bv);
 }
 
 function rivets(ctx, x, y, w, h, inset = 6) {
@@ -263,7 +270,7 @@ function itemIcon(id, size = 32) {
 function beltFrame(tier, f) {
   const c = canvas(S, S);
   const x = c.getContext('2d');
-  const accent = tier === 2 ? '#8a5cd6' : '#3fa89a';
+  const accent = BELT_ACCENT[tier];
   // carriles laterales
   x.fillStyle = '#26282b';
   x.fillRect(0, 6, S, S - 12);
@@ -309,7 +316,7 @@ function beltFrame(tier, f) {
 function beltCurveFrame(tier, f) {
   const c = canvas(S, S);
   const x = c.getContext('2d');
-  const accent = tier === 2 ? '#8a5cd6' : '#3fa89a';
+  const accent = BELT_ACCENT[tier];
   const cx = S, cy = 0;
   const ring = (r0, r1, col) => {
     x.fillStyle = col;
@@ -467,6 +474,58 @@ function chestSprite() {
   x.fillRect(6, S / 2 - 3, S - 12, 6);
   rivets(x, 6, 6, S - 12, S - 12, 6);
   grime(x, S, S, 41, 0.15);
+  return c;
+}
+
+function bigChestSprite() {
+  const W = S * 2;
+  const c = canvas(W, W);
+  const x = c.getContext('2d');
+  metalPlate(x, 6, 6, W - 12, W - 12, '#6b6a5c', '#2c2a22');
+  x.fillStyle = '#3a3a30';
+  for (let i = 0; i < 4; i++) x.fillRect(16 + i * 25, 18, 18, W - 40);
+  x.fillStyle = '#c2632a';
+  x.fillRect(10, W / 2 - 4, W - 24, 8);
+  rivets(x, 6, 6, W - 12, W - 12, 8);
+  grime(x, W, W, 201, 0.15);
+  return c;
+}
+
+function towerSprite() {
+  const W = S * 2;
+  const c = canvas(W, W);
+  const x = c.getContext('2d');
+  const m = W / 2;
+  // celosía vista desde arriba: base cuadrada que se estrecha hacia la punta
+  x.strokeStyle = '#3a3d41'; x.lineWidth = 5;
+  x.strokeRect(14, 14, W - 28, W - 28);
+  x.strokeStyle = '#7b8086'; x.lineWidth = 3;
+  x.beginPath();
+  for (const [a, b] of [[14, 14], [W - 14, 14], [W - 14, W - 14], [14, W - 14]]) { x.moveTo(a, b); x.lineTo(m + (a - m) * 0.35, m + (b - m) * 0.35); }
+  x.moveTo(14, 14); x.lineTo(W - 14, W - 14); x.moveTo(W - 14, 14); x.lineTo(14, W - 14);
+  x.stroke();
+  x.fillStyle = '#5a5e63'; x.fillRect(m - 14, m - 14, 28, 28);
+  // brazo con aisladores
+  x.fillStyle = '#1e2022'; x.fillRect(m - 50, m - 6, 100, 12);
+  x.fillStyle = '#9aa0a7'; x.fillRect(m - 48, m - 5, 96, 4);
+  for (const dx of [-42, -14, 14, 42]) {
+    x.fillStyle = '#1e2022'; x.beginPath(); x.arc(m + dx, m, 7, 0, 7); x.fill();
+    x.fillStyle = '#d88a48'; x.beginPath(); x.arc(m + dx, m, 5, 0, 7); x.fill();
+  }
+  return c;
+}
+
+function lampSprite() {
+  const c = canvas(S, S);
+  const x = c.getContext('2d');
+  const m = S / 2;
+  x.fillStyle = '#1e2022'; x.beginPath(); x.arc(m, m, 15, 0, 7); x.fill();
+  x.fillStyle = '#5a5e63'; x.beginPath(); x.arc(m, m, 12, 0, 7); x.fill();
+  const g = x.createRadialGradient(m - 3, m - 3, 1, m, m, 9);
+  g.addColorStop(0, '#fff8e0'); g.addColorStop(1, '#d8b060');
+  x.fillStyle = g; x.beginPath(); x.arc(m, m, 8, 0, 7); x.fill();
+  x.strokeStyle = '#2b2e31'; x.lineWidth = 1.5;
+  x.beginPath(); x.moveTo(m - 8, m); x.lineTo(m + 8, m); x.moveTo(m, m - 8); x.lineTo(m, m + 8); x.stroke();
   return c;
 }
 
@@ -952,6 +1011,115 @@ function launcherSprite(charge) {
   return c;
 }
 
+// ---------- Decoración del mundo con volumen (luz desde arriba a la izquierda) ----------
+function rngFrom(seed) { let t = seed >>> 0; return () => { t += 0x6d2b79f5; let r = Math.imul(t ^ (t >>> 15), 1 | t); r ^= r + Math.imul(r ^ (r >>> 7), 61 | r); return ((r ^ (r >>> 14)) >>> 0) / 4294967296; }; }
+
+function rockSprite(v, tint) {
+  const W = 96, c = canvas(W, W), x = c.getContext('2d'), R = rngFrom(v * 97 + 3);
+  const cx = 42, cy = 42, n = 7 + ((R() * 4) | 0);
+  const pts = [];
+  for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; const r = 18 + R() * 12; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.85]); }
+  const path = (dx, dy) => { x.beginPath(); pts.forEach(([a, b], i) => (i ? x.lineTo(a + dx, b + dy) : x.moveTo(a + dx, b + dy))); x.closePath(); };
+  // sombra proyectada
+  x.fillStyle = 'rgba(0,0,0,0.38)'; path(12, 14); x.fill();
+  // cuerpo con degradado (volumen)
+  const g = x.createRadialGradient(cx - 10, cy - 12, 3, cx, cy, 34);
+  g.addColorStop(0, lighten(tint, 40)); g.addColorStop(0.55, tint); g.addColorStop(1, lighten(tint, -45));
+  x.fillStyle = g; path(0, 0); x.fill();
+  x.strokeStyle = 'rgba(0,0,0,0.35)'; x.lineWidth = 2; x.stroke();
+  // facetas
+  x.strokeStyle = 'rgba(255,255,255,0.18)'; x.lineWidth = 1.5;
+  x.beginPath(); x.moveTo(cx - 14, cy - 6); x.lineTo(cx - 2, cy - 12); x.lineTo(cx + 8, cy - 4); x.stroke();
+  x.strokeStyle = 'rgba(0,0,0,0.25)';
+  x.beginPath(); x.moveTo(cx - 2, cy - 12); x.lineTo(cx + 2, cy + 10); x.stroke();
+  grime(x, W, W, v + 300, 0.12);
+  return c;
+}
+
+function crystalSprite(v, col) {
+  const W = 96, c = canvas(W, W), x = c.getContext('2d'), R = rngFrom(v * 131 + 7);
+  const cx = 40, cy = 50, n = 3 + ((R() * 3) | 0);
+  const shards = [];
+  for (let i = 0; i < n; i++) shards.push({ a: -Math.PI / 2 + (R() - 0.5) * 1.8, l: 18 + R() * 20, w: 5 + R() * 4 });
+  // sombras largas hacia abajo a la derecha
+  x.fillStyle = 'rgba(0,0,0,0.35)';
+  for (const s2 of shards) {
+    const ex = cx + 14 + Math.cos(s2.a + 0.9) * s2.l * 0.8, ey = cy + 12 + Math.abs(Math.sin(s2.a + 0.9)) * s2.l * 0.5;
+    x.beginPath(); x.moveTo(cx - s2.w + 2, cy + 2); x.lineTo(ex, ey); x.lineTo(cx + s2.w + 2, cy + 4); x.closePath(); x.fill();
+  }
+  for (const s2 of shards) {
+    const tx = cx + Math.cos(s2.a) * s2.l, ty = cy + Math.sin(s2.a) * s2.l;
+    const nx = Math.cos(s2.a + Math.PI / 2) * s2.w, ny = Math.sin(s2.a + Math.PI / 2) * s2.w;
+    // cara iluminada y cara en sombra
+    x.fillStyle = lighten(col, 30);
+    x.beginPath(); x.moveTo(cx - nx, cy - ny); x.lineTo(tx, ty); x.lineTo(cx, cy); x.closePath(); x.fill();
+    x.fillStyle = lighten(col, -40);
+    x.beginPath(); x.moveTo(cx + nx, cy + ny); x.lineTo(tx, ty); x.lineTo(cx, cy); x.closePath(); x.fill();
+    x.fillStyle = 'rgba(255,255,255,0.7)';
+    x.beginPath(); x.arc(tx, ty, 1.6, 0, 7); x.fill();
+  }
+  const gl = x.createRadialGradient(cx, cy - 10, 2, cx, cy - 10, 30);
+  gl.addColorStop(0, col + '55'); gl.addColorStop(1, col + '00');
+  x.fillStyle = gl; x.fillRect(0, 0, W, W);
+  return c;
+}
+
+function fungusSprite(v, col) {
+  const W = 96, c = canvas(W, W), x = c.getContext('2d'), R = rngFrom(v * 53 + 11);
+  const caps = 1 + ((R() * 3) | 0);
+  const list = [];
+  for (let i = 0; i < caps; i++) list.push({ x: 36 + (R() - 0.5) * 24, y: 36 + (R() - 0.5) * 24, r: 8 + R() * 9, h: 10 + R() * 14 });
+  // tallos altos: sombra alargada
+  for (const f of list) {
+    x.strokeStyle = 'rgba(0,0,0,0.35)'; x.lineWidth = f.r * 0.9; x.lineCap = 'round';
+    x.beginPath(); x.moveTo(f.x, f.y); x.lineTo(f.x + f.h * 1.2, f.y + f.h * 1.4); x.stroke();
+    x.fillStyle = 'rgba(0,0,0,0.3)';
+    x.beginPath(); x.ellipse(f.x + f.h * 1.2, f.y + f.h * 1.4, f.r, f.r * 0.8, 0, 0, 7); x.fill();
+  }
+  list.sort((a, b) => a.y - b.y);
+  for (const f of list) {
+    const g = x.createRadialGradient(f.x - f.r * 0.35, f.y - f.r * 0.4, 1, f.x, f.y, f.r);
+    g.addColorStop(0, lighten(col, 55)); g.addColorStop(0.6, col); g.addColorStop(1, lighten(col, -55));
+    x.fillStyle = g; x.beginPath(); x.arc(f.x, f.y, f.r, 0, 7); x.fill();
+    x.fillStyle = 'rgba(255,255,230,0.75)';
+    for (let k = 0; k < 4; k++) { const a = R() * 7, rr = R() * f.r * 0.6; x.beginPath(); x.arc(f.x + Math.cos(a) * rr, f.y + Math.sin(a) * rr, 1.2, 0, 7); x.fill(); }
+  }
+  return c;
+}
+
+function treeSprite(v, col) {
+  const W = 192, c = canvas(W, W), x = c.getContext('2d'), R = rngFrom(v * 71 + 19);
+  const blobs = [];
+  for (let i = 0; i < 9; i++) { const a = R() * 7, d = R() * 30; blobs.push({ x: 84 + Math.cos(a) * d, y: 84 + Math.sin(a) * d, r: 22 + R() * 16 }); }
+  // sombra del dosel
+  x.fillStyle = 'rgba(0,0,0,0.4)';
+  for (const b of blobs) { x.beginPath(); x.arc(b.x + 22, b.y + 26, b.r, 0, 7); x.fill(); }
+  blobs.sort((a, b) => (a.x + a.y) - (b.x + b.y));
+  for (const b of blobs) {
+    const g = x.createRadialGradient(b.x - b.r * 0.4, b.y - b.r * 0.45, 2, b.x, b.y, b.r);
+    g.addColorStop(0, lighten(col, 45)); g.addColorStop(0.65, col); g.addColorStop(1, lighten(col, -60));
+    x.fillStyle = g; x.beginPath(); x.arc(b.x, b.y, b.r, 0, 7); x.fill();
+  }
+  // nervaduras luminosas
+  x.strokeStyle = 'rgba(160,255,230,0.35)'; x.lineWidth = 2;
+  for (let i = 0; i < 5; i++) { const a = R() * 7; x.beginPath(); x.moveTo(84, 84); x.quadraticCurveTo(84 + Math.cos(a + 0.4) * 20, 84 + Math.sin(a + 0.4) * 20, 84 + Math.cos(a) * 40, 84 + Math.sin(a) * 40); x.stroke(); }
+  return c;
+}
+
+export function buildDoodads() {
+  const d = { rock: [], rockRust: [], crystal: [], crystalRust: [], fungus: [], fungusMarsh: [], tree: [] };
+  for (let v = 0; v < 4; v++) {
+    d.rock.push(rockSprite(v, '#6e6964'));
+    d.rockRust.push(rockSprite(v + 10, '#7d5040'));
+    d.crystal.push(crystalSprite(v, '#a77cf0'));
+    d.crystalRust.push(crystalSprite(v + 10, '#e0603a'));
+    d.fungus.push(fungusSprite(v, '#c08a4a'));
+    d.fungusMarsh.push(fungusSprite(v + 10, '#3fc4b0'));
+  }
+  for (let v = 0; v < 3; v++) d.tree.push(treeSprite(v, v === 1 ? '#3a6f78' : '#2f6a5a'));
+  return d;
+}
+
 // ---------- Recursos (superpuestos al terreno) ----------
 function resourceTile(type, variant) {
   const c = canvas(S, S);
@@ -1055,7 +1223,7 @@ export function buildSprites() {
   for (const id of ITEM_IDS) { sp.items[id] = itemIcon(id, 32); sp.itemsSmall[id] = itemIcon(id, 16); }
   sp.itemByIndex = ITEM_IDS.map((id) => sp.items[id]);
   sp.itemColor = ITEM_IDS.map((id) => ITEMS[id].color);
-  for (const tier of [1, 2]) {
+  for (const tier of [1, 2, 3]) {
     const frames = [];
     for (let f = 0; f < BELT_FRAMES; f++) frames.push(beltFrame(tier, f));
     sp.belt[tier] = [0, 1, 2, 3].map((d) => frames.map((fr) => rotated(fr, d)));
@@ -1071,6 +1239,9 @@ export function buildSprites() {
   sp.furnace.off = [0, 1, 2, 3].map((d) => rotated(furnaceSprite(false, 0), d));
   sp.furnace.on = [0, 1, 2, 3].map((d) => Array.from({ length: 6 }, (_, f) => rotated(furnaceSprite(true, f), d)));
   sp.chest = chestSprite();
+  sp.chest2 = bigChestSprite();
+  sp.tower = towerSprite();
+  sp.lamp = lampSprite();
   sp.splitter = [0, 1, 2, 3].map((d) => rotated(splitterSprite(), d));
   sp.hub = Array.from({ length: 12 }, (_, f) => hubSprite(f));
   sp.press = [0, 1, 2, 3].map((d) => Array.from({ length: 8 }, (_, f) => rotated(pressSprite(f), d)));
@@ -1103,6 +1274,13 @@ export function toolIcon(sp, type) {
   switch (type) {
     case 'cinta': img = sp.belt[1][0][0]; break;
     case 'cinta2': img = sp.belt[2][0][0]; break;
+    case 'cinta3': img = sp.belt[3][0][0]; break;
+    case 'caja2': img = sp.chest2; break;
+    case 'horno2': img = sp.furnace.on[0][0]; break;
+    case 'ensambladora2': img = sp.assembler[0][0]; break;
+    case 'torre': img = sp.tower; break;
+    case 'lampara': img = sp.lamp; break;
+    case 'brazoL': { x.drawImage(sp.inserter[0], 2, 2, 44, 44); x.strokeStyle = '#d8503a'; x.lineWidth = 4; x.beginPath(); x.moveTo(24, 24); x.lineTo(2, 8); x.stroke(); return c.toDataURL(); }
     case 'taladro': img = sp.miner[1][0][0]; break;
     case 'taladro2': img = sp.miner[2][0][0]; break;
     case 'horno': img = sp.furnace.on[0][0]; break;

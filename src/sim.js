@@ -27,6 +27,7 @@ export class Game {
     this.stats = { mined: {}, built: {}, delivered: {} };
     this.task = 0;
     this.launches = 0;
+    this.markers = [];
     this.depleted = new Set(); // casillas cuya cantidad cambió (para guardar)
     this.listeners = new Set();
     // estadísticas: lo producido/consumido en el tramo actual de 10 s y el historial
@@ -79,7 +80,7 @@ export class Game {
         const e = this.entityAt(tx, ty);
         if (e) {
           const sameSpot = e.x === x && e.y === y && BUILDINGS[e.type].size === s;
-          if (sameSpot && def.upgradeOf === e.type) { replace = e; continue; }
+          if (sameSpot && def.upgradeOf && [].concat(def.upgradeOf).includes(e.type)) { replace = e; continue; }
           if (sameSpot && e.type === type && def.kind === 'belt' && e.dir !== dir) { replace = e; continue; }
           return { ok: false, reason: 'Ocupado' };
         }
@@ -193,7 +194,7 @@ export class Game {
   }
 
   setRecipe(e, rid) {
-    if (e.kind !== 'crafter' || !RECIPES[rid] || RECIPES[rid].machine !== e.type) return;
+    if (e.kind !== 'crafter' || !RECIPES[rid] || RECIPES[rid].machine !== (e.def.recipesOf || e.type)) return;
     this.emptyInto(e);
     e.recipe = rid;
     e.inb = Object.fromEntries(Object.keys(RECIPES[rid].in).map((k) => [k, 0]));
@@ -346,7 +347,7 @@ export class Game {
     const cx = (e) => e.x + e.size / 2, cy = (e) => e.y + e.size / 2;
     this.wires = [];
     // rejilla de cubos para buscar postes cercanos
-    const B = 10, buckets = new Map();
+    const B = 32, buckets = new Map();
     poles.forEach((p, i) => {
       const k = ((cx(p) / B) | 0) * 1000 + ((cy(p) / B) | 0);
       if (!buckets.has(k)) buckets.set(k, []);
@@ -560,7 +561,7 @@ export class Game {
       const rec = [e.type, e.x, e.y, e.dir];
       if (e.kind === 'belt') rec.push(e.it.map((t, i) => [ITEM_IDS[t], +e.ip[i].toFixed(3)]));
       else if (e.kind === 'launcher') rec.push([e.mods, e.charge]);
-      else if (e.kind === 'chest') rec.push(e.store);
+      else if (e.kind === 'chest') rec.push(e.limit ? { s: e.store, l: e.limit } : e.store);
       else if (e.kind === 'port') rec.push([e.mode, e.ch, e.store, e.fly && !e.fly.back ? [e.fly.item, e.fly.n] : null]);
       else if (e.kind === 'furnace') rec.push([e.inType, e.inCount, e.outType, e.outCount, e.progress]);
       else if (e.kind === 'crafter') rec.push([e.recipe, e.inb, e.outCount, e.progress]);
@@ -576,7 +577,7 @@ export class Game {
     const dep = [];
     for (const k of this.depleted) dep.push(k, w.amount[k]);
     return {
-      v: 2, seed: w.seed, size: w.w, tick: this.tick, inv: this.inv, milestone: this.milestone, task: this.task, launches: this.launches,
+      v: 2, seed: w.seed, size: w.w, tick: this.tick, inv: this.inv, milestone: this.milestone, task: this.task, launches: this.launches, markers: this.markers,
       stats: this.stats, drone: { x: this.drone.x, y: this.drone.y }, ents, dep, fog: packBits(w.explored),
     };
   }
@@ -610,7 +611,7 @@ export class Game {
       else if (e.kind === 'underground') { e.mode = extra.m; for (const [t, p] of extra.it) if (ITEM_NUM[t] != null) { e.it.push(ITEM_NUM[t]); e.ip.push(p); } }
       else if (e.kind === 'splitter' && typeof extra === 'object') { e.buf = extra.buf; e.filter = extra.filter || null; e.prio = !!extra.prio; }
       else if (e.kind === 'inserter') e.filter = extra.filter || null;
-      else if (e.kind === 'chest') { e.store = extra; e.total = Object.values(extra).reduce((a, b) => a + b, 0); }
+      else if (e.kind === 'chest') { if (extra.s) { e.limit = extra.l; extra = extra.s; } e.store = extra; e.total = Object.values(extra).reduce((a, b) => a + b, 0); }
       else if (e.kind === 'port') {
         [e.mode, e.ch, e.store] = extra;
         if (extra[3]) e.store[extra[3][0]] = (e.store[extra[3][0]] || 0) + extra[3][1];
@@ -627,6 +628,7 @@ export class Game {
     g.stats = data.stats || g.stats;
     g.task = data.task || 0;
     g.launches = data.launches || 0;
+    g.markers = data.markers || [];
     if (data.drone) Object.assign(g.drone, data.drone);
     return g;
   }
@@ -760,7 +762,7 @@ function accept(g, e, item, travel) {
       return true;
     }
     case 'chest': {
-      if (e.total >= e.def.capacity) return false;
+      if (e.total >= (e.limit || e.def.capacity)) return false;
       e.store[item] = (e.store[item] || 0) + 1; e.total++;
       return true;
     }
@@ -869,7 +871,7 @@ function updateMachine(g, e) {
         else {
           const f = powerFactor(e);
           e.status = f > 0 ? 'work' : 'nopower';
-          e.progress += f / (r.time * UPS);
+          e.progress += (f * (e.def.speed || 1)) / (r.time * UPS);
           if (e.progress >= 1) {
             e.progress = 0;
             e.inCount -= r.inCount;
@@ -899,7 +901,7 @@ function updateMachine(g, e) {
           const f = powerFactor(e);
           if (f > 0 && e.progress === 0) { for (const k in r.in) { e.inb[k] -= r.in[k]; g.cons[ITEM_NUM[k]] += r.in[k]; } e.progress = 1e-9; }
           e.status = f > 0 ? 'work' : 'nopower';
-          if (e.progress > 0) e.progress += f / (r.time * UPS);
+          if (e.progress > 0) e.progress += (f * (e.def.speed || 1)) / (r.time * UPS);
           if (e.progress >= 1) { e.progress = 0; e.outCount += r.n; g.prod[ITEM_NUM[r.out]] += r.n; }
         }
       }
@@ -911,6 +913,12 @@ function updateMachine(g, e) {
       break;
     }
     case 'port': updatePort(g, e); break;
+    case 'lamp': {
+      const on = (g.light ?? 1) < 0.6;
+      const f = on ? powerFactor(e) : 1;
+      e.status = !on ? 'idle' : f > 0 ? 'work' : 'nopower';
+      break;
+    }
     case 'inserter': {
       const f = powerFactor(e);
       if (f <= 0) { e.status = 'nopower'; break; }
@@ -1026,8 +1034,9 @@ function portFly(g, e) {
 
 // Brazo: coge de la casilla de detrás y deja en la de delante. Devuelve el objeto movido.
 function inserterMove(g, e) {
-  const src = g.entityAt(e.x - DX[e.dir], e.y - DY[e.dir]);
-  const dst = g.entityAt(e.x + DX[e.dir], e.y + DY[e.dir]);
+  const r = e.def.reach || 1;
+  const src = g.entityAt(e.x - DX[e.dir] * r, e.y - DY[e.dir] * r);
+  const dst = g.entityAt(e.x + DX[e.dir] * r, e.y + DY[e.dir] * r);
   if (!src || !dst || src === dst) return null;
   const d = e.dir;
   const fl = e.filter;

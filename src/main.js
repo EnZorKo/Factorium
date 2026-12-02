@@ -8,6 +8,7 @@ import { sfx, unlockAudio, isMuted, setMuted } from './audio.js';
 import { saveLocal, loadLocal, clearLocal, exportFile, readFile } from './save.js';
 
 const $ = (id) => document.getElementById(id);
+const escapeHtml = (t) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const AUTOSAVE_S = 30;
 const DIR_NAMES = ['→', '↓', '←', '↑'];
 const STATUS_TEXT = {
@@ -321,7 +322,8 @@ class App {
       case 'battery': h += `<div class="help">Carga: ${((e.charge / e.def.capacity) * 100).toFixed(0)}% · ${e.status === 'work' ? 'cargando' : e.status === 'discharge' ? 'descargando' : 'en reposo'}</div>`; break;
       case 'pump': h += '<div class="help">Saca agua para hasta 4 calderas conectadas con tuberías.</div>'; break;
       case 'pipe': h += '<div class="help">Une bombas y calderas.</div>'; break;
-      case 'pole': h += '<div class="help">Da energía a lo que esté en su zona azul y se conecta solo a postes cercanos (hasta 9 casillas).</div>'; break;
+      case 'pole': h += `<div class="help">Da energía a lo que esté en su zona azul y se conecta solo a postes cercanos (hasta ${d.wire} casillas).</div>`; break;
+      case 'lamp': h += '<div class="help">Se enciende sola cuando anochece.</div>'; break;
       case 'miner': {
         const w = this.game.world;
         let left = 0;
@@ -346,7 +348,7 @@ class App {
         h += `<div class="bar"><i style="width:${(e.progress * 100) | 0}%"></i></div>`;
         h += '<div class="recipes">';
         for (const [rid, rr] of Object.entries(RECIPES)) {
-          if (rr.machine !== e.type) continue;
+          if (rr.machine !== (d.recipesOf || e.type)) continue;
           const ins = Object.entries(rr.in).map(([k, v]) => `${v} ${ITEMS[k].name}`).join(' + ');
           h += `<button class="btn ${rid === e.recipe ? 'active' : ''}" data-recipe="${rid}"><img src="${this.itemImg[rr.out]}" alt="">${rr.n > 1 ? rr.n + ' ' : ''}${ITEMS[rr.out].name} <small>(${ins}, ${rr.time}s)</small></button>`;
         }
@@ -355,7 +357,8 @@ class App {
       }
       case 'chest': {
         const list = Object.entries(e.store).filter(([, v]) => v > 0);
-        h += `<div class="status">${e.total}/${d.capacity}</div><div class="slots">${list.map(([k, v]) => this.slot(k, v)).join('') || 'vacía'}</div>`;
+        h += `<div class="status">${e.total}/${e.limit || d.capacity}</div><div class="slots">${list.map(([k, v]) => this.slot(k, v)).join('') || 'vacía'}</div>`;
+        h += `<div class="help">Límite de llenado (lo que entra por cinta o brazo):</div><div class="row">${[0, 10, 50, 100, 200, d.capacity >= 800 ? 800 : null].filter((v) => v !== null && v <= d.capacity).map((v) => `<button class="btn ${(e.limit || 0) === v ? 'active' : ''}" data-limit="${v}">${v || 'Sin límite'}</button>`).join('')}</div>`;
         break;
       }
       case 'port': {
@@ -405,6 +408,7 @@ class App {
       if (!b) return;
       if (b.dataset.mode) e.mode = b.dataset.mode;
       if (b.dataset.prio) e.prio = !e.prio;
+      if (b.dataset.limit !== undefined) e.limit = +b.dataset.limit || null;
       if (b.dataset.filter !== undefined) e.filter = b.dataset.filter || null;
       if (b.dataset.ch) e.ch = +b.dataset.ch;
       if (b.dataset.recipe) { this.game.setRecipe(e, b.dataset.recipe); this.invDirty = true; }
@@ -526,6 +530,8 @@ class App {
     window.addEventListener('pointerdown', unlock);
     window.addEventListener('keydown', unlock);
     $('btnStats').onclick = () => this.openStats();
+    $('btnMarks').onclick = () => this.openMarkers();
+    $('btnPower').onclick = () => this.togglePowerView();
     $('btnCenter').onclick = () => { this.freeCam = false; };
     $('panelClose').onclick = () => this.closePanel();
     $('sheetClose').onclick = () => this.closeSheet();
@@ -716,6 +722,39 @@ class App {
     $('lGo').onclick = () => this.closePanel();
   }
 
+  togglePowerView() {
+    this.state.showPower = !this.state.showPower;
+    $('btnPower').classList.toggle('active', this.state.showPower);
+    this.toast(this.state.showPower ? 'Vista de red: cada color es una red; en rojo, redes sin energía suficiente o máquinas sin conectar' : 'Vista de red desactivada');
+  }
+
+  // ---------- Marcadores ----------
+  openMarkers() {
+    const g = this.game;
+    const cols = ['#4fd1bd', '#f2c14a', '#ff7a5a', '#b48cff', '#7ad04a', '#5aa0ff'];
+    this.markColor = this.markColor || cols[0];
+    const list = g.markers.map((m, i) => `<div class="mrow"><span class="dot" style="background:${m.color}"></span><span class="mname">${escapeHtml(m.name || 'Sin nombre')}</span><small>${m.x}, ${m.y}</small>
+      <button class="btn" data-go="${i}">Ir</button><button class="btn" data-del="${i}">✖</button></div>`).join('');
+    this.showPanel('markers', `<h2>Marcadores</h2>
+      <p class="help">Pon una marca donde estás mirando (el centro de la pantalla) para encontrarla luego. Sale en el mapa y en el minimapa.</p>
+      <div class="row"><input id="mkName" maxlength="24" placeholder="Nombre (p. ej. Uranio)" class="txt"></div>
+      <div class="row">${cols.map((c) => `<button class="btn colbtn ${c === this.markColor ? 'active' : ''}" data-col="${c}" style="background:${c}"></button>`).join('')}</div>
+      <button class="btn primary" id="mkAdd" style="width:100%">📍 Marcar aquí</button>
+      <div class="mlist">${list || '<p class="help">Aún no tienes marcadores.</p>'}</div>`);
+    $('panelBody').onclick = (ev) => {
+      const b = ev.target.closest('button');
+      if (!b) return;
+      if (b.dataset.col) { this.markColor = b.dataset.col; const n = $('mkName').value; this.openMarkers(); $('mkName').value = n; return; }
+      if (b.id === 'mkAdd') {
+        const c = this.renderer.cam;
+        g.markers.push({ x: Math.floor(c.x / TILE), y: Math.floor(c.y / TILE), name: $('mkName').value.trim().slice(0, 24), color: this.markColor });
+        saveLocal(g); this.openMarkers(); return;
+      }
+      if (b.dataset.go) { const m = g.markers[+b.dataset.go]; this.renderer.cam.x = (m.x + 0.5) * TILE; this.renderer.cam.y = (m.y + 0.5) * TILE; this.freeCam = true; this.closePanel(); return; }
+      if (b.dataset.del) { g.markers.splice(+b.dataset.del, 1); saveLocal(g); this.openMarkers(); }
+    };
+  }
+
   // ---------- Estadísticas ----------
   openStats(span) {
     if (span) this.statSpan = span;
@@ -730,9 +769,10 @@ class App {
       const p = r.p[i], c = r.c[i];
       if (p < 0.01 && c < 0.01) return;
       const net = p - c;
-      rows += `<div class="srow"><img src="${this.itemImg[id]}" alt=""><span class="sname">${ITEMS[id].name}</span>
+      rows += `<div class="srow ${this.statItem === id ? 'open' : ''}" data-item="${id}"><img src="${this.itemImg[id]}" alt=""><span class="sname">${ITEMS[id].name}</span>
         <span class="sbars"><i class="sp" style="width:${(p / maxV) * 100}%"></i><i class="sc" style="width:${(c / maxV) * 100}%"></i></span>
         <span class="good">+${fmt(p)}</span><span class="bad">−${fmt(c)}</span><b class="${net < -0.01 ? 'bad' : ''}">${net >= 0 ? '+' : '−'}${fmt(Math.abs(net))}</b></div>`;
+      if (this.statItem === id) rows += this.itemChart(i);
     });
     const hist = g.hist.slice(-60);
     const maxKw = Math.max(1, ...hist.map((h) => Math.max(h.kw, h.cap)));
@@ -746,7 +786,8 @@ class App {
       <b>Energía</b>
       <div class="help">${last ? `Consumo <b>${last.kw.toFixed(0)} kW</b> de <b>${last.cap.toFixed(0)} kW</b> disponibles` : 'Aún no hay datos'}</div>
       <svg class="spark" viewBox="0 0 300 60" preserveAspectRatio="none">${bars}</svg>
-      <b>Objetos por minuto</b> <span class="help">(producido · consumido · balance)</span>
+      ${this.bottlenecks()}
+      <b>Objetos por minuto</b> <span class="help">(producido · consumido · balance · toca uno para ver su gráfica)</span>
       <div class="stats">${rows || '<p class="help">Aún no hay producción. Los datos se recogen cada 10 segundos.</p>'}</div>
       <p class="help">Un balance en rojo significa que gastas más de lo que fabricas: añade más máquinas antes en la cadena.</p>`;
     const box = document.querySelector('.panel-box');
@@ -755,16 +796,58 @@ class App {
     box.scrollTop = scroll;
     $('panelBody').onclick = (ev) => {
       const b = ev.target.closest('[data-span]');
-      if (b) this.openStats(+b.dataset.span);
+      if (b) { this.openStats(+b.dataset.span); return; }
+      const r2 = ev.target.closest('[data-item]');
+      if (r2) { this.statItem = this.statItem === r2.dataset.item ? null : r2.dataset.item; this.openStats(); }
     };
     clearTimeout(this.statTimer);
     this.statTimer = setTimeout(() => { if (this.panelKind === 'stats') this.openStats(); }, 2000);
+  }
+
+  // Gráfica de los últimos 10 min de un objeto (producido en verde, consumido en rojo).
+  itemChart(i) {
+    const hist = this.game.hist.slice(-60);
+    if (hist.length < 2) return '<div class="help">Hacen falta unos segundos más de datos.</div>';
+    const P = hist.map((h) => h.p[i] * 6), C = hist.map((h) => h.c[i] * 6);
+    const mx = Math.max(1, ...P, ...C);
+    const line = (arr) => arr.map((v, k) => `${((k / (arr.length - 1)) * 300).toFixed(1)},${(58 - (v / mx) * 54).toFixed(1)}`).join(' ');
+    return `<svg class="spark chart" viewBox="0 0 300 60" preserveAspectRatio="none">
+      <polyline points="${line(C)}" fill="none" stroke="#ff7a5a" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      <polyline points="${line(P)}" fill="none" stroke="#5fe08a" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+      <div class="help">Máximo ${mx.toFixed(0)}/min · últimos ${Math.round(hist.length / 6)} min</div>`;
+  }
+
+  // Cuellos de botella: qué máquinas están paradas y por qué.
+  bottlenecks() {
+    const miss = {}, counts = { idle: 0, full: 0, nopower: 0, empty: 0, nowater: 0, nofuel: 0 };
+    let total = 0;
+    for (const e of this.game.machines) {
+      if (!['crafter', 'furnace', 'miner', 'boiler', 'reactor', 'fuelgen'].includes(e.kind)) continue;
+      total++;
+      if (counts[e.status] !== undefined) counts[e.status]++;
+      if (e.kind === 'crafter' && e.status === 'idle' && e.recipe) {
+        const r = RECIPES[e.recipe];
+        for (const k in r.in) if ((e.inb[k] || 0) < r.in[k]) miss[k] = (miss[k] || 0) + 1;
+      }
+    }
+    if (!total) return '';
+    const parts = [];
+    const lack = Object.entries(miss).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    if (lack.length) parts.push('Les falta: ' + lack.map(([k, n]) => `<span class="chip-inline"><img src="${this.itemImg[k]}" alt="">${ITEMS[k].name} (${n})</span>`).join(' '));
+    if (counts.full) parts.push(`<span class="bad">${counts.full} con la salida atascada</span>`);
+    if (counts.nopower) parts.push(`<span class="bad">${counts.nopower} sin energía</span>`);
+    if (counts.empty) parts.push(`${counts.empty} taladros con el yacimiento agotado`);
+    if (counts.nowater + counts.nofuel) parts.push(`${counts.nowater + counts.nofuel} generadores sin agua o combustible`);
+    return `<b>Cuellos de botella</b><div class="help">${parts.length ? parts.join('<br>') : 'Todo funciona: ninguna máquina parada.'}</div>`;
   }
 
   openMenu() {
     this.showPanel('menu', `<h2>Factorium</h2>
       <p>La partida se guarda sola cada 30 segundos y al cerrar.</p>
       <div class="menu-grid">
+        <button class="btn" id="mStats">📊 Estadísticas</button>
+        <button class="btn" id="mMarks">📍 Marcadores</button>
+        <button class="btn" id="mPower">⚡ Vista de red: ${this.state.showPower ? 'sí' : 'no'}</button>
         <button class="btn" id="mHelp">Cómo se juega</button>
         <button class="btn" id="mSave">Guardar ahora</button>
         <button class="btn" id="mExport">Exportar partida (archivo)</button>
@@ -774,10 +857,13 @@ class App {
       </div>
       <h2 style="margin-top:16px">Controles</h2>
       <div class="help">
-        <p><b>PC:</b> WASD mueve el dron (Mayús = rápido) · arrastrar mira el mapa · C vuelve al dron · rueda zoom · 1–9 edificios · clic coloca · arrastra para trazar cintas · <b>R</b> girar · clic derecho o <b>X</b> quitar · <b>Q</b> sobre un edificio copia su tipo (Q/Esc suelta) · arrastra cintas para hacer curvas solas · <b>H</b> hitos · <b>E</b> estadísticas · F3 rendimiento.</p>
+        <p><b>PC:</b> WASD mueve el dron (Mayús = rápido) · arrastrar mira el mapa · C vuelve al dron · rueda zoom · 1–9 edificios · clic coloca · arrastra para trazar cintas · <b>R</b> girar · clic derecho o <b>X</b> quitar · <b>Q</b> sobre un edificio copia su tipo (Q/Esc suelta) · arrastra cintas para hacer curvas solas · <b>H</b> hitos · <b>E</b> estadísticas · 📍 marcadores · ⚡ vista de red · F3 rendimiento.</p>
         <p><b>Móvil y tablet:</b> joystick mueve el dron · un dedo mira el mapa · dos dedos zoom · elige edificio y toca para colocar · arrastra para trazar cintas · ⟳ girar, ✖ quitar, ✋ soltar.</p>
       </div>`);
     $('mHelp').onclick = () => this.openWelcome();
+    $('mStats').onclick = () => this.openStats();
+    $('mMarks').onclick = () => this.openMarkers();
+    $('mPower').onclick = () => { this.togglePowerView(); this.closePanel(); };
     $('mSound').onclick = (ev) => { setMuted(!isMuted()); ev.currentTarget.textContent = isMuted() ? '🔇 Sonido: no' : '🔊 Sonido: sí'; sfx('click'); };
     $('mSave').onclick = () => { this.toast(saveLocal(this.game) ? 'Partida guardada' : 'No se pudo guardar'); };
     $('mExport').onclick = () => exportFile(this.game);

@@ -8,6 +8,9 @@ Juego de automatización 2D con vista cenital, para navegador (PC y tablet). Est
 - Mapa grande (512×512 casillas) con biomas, lagos y yacimientos finitos de hierro, cobre, carbón, petróleo y uranio. Los más lejanos son más grandes y ricos.
 - 25 objetos con recetas encadenadas: mineral → lingote → placa, varilla, cable y acero → engranaje, bobina, bastidor, actuador, unidad de tracción → plástico, circuito, placa compuesta, núcleo de control, celda nuclear → módulo orbital.
 - Cintas con curvas automáticas, cinta subterránea, divisor con filtro y prioridad, y brazos (normal y rápido) con filtro que cogen de cintas, cajas y máquinas.
+- Mejoras: Cinta Mk3, Horno de arco, Ensambladora Mk2; Brazo largo, Caja grande con límite, Torre de alta tensión y Lámparas.
+- Gráficos con volumen: sombras proyectadas, relieve del terreno, orillas, rocas, cristales, hongos y árboles alienígenas.
+- Estadísticas con gráfica por objeto y cuellos de botella; marcadores en el mapa y vista de la red eléctrica.
 - Constructor (una entrada, varias recetas), Ensambladora (varias entradas) y Brazo cargador para sacar cosas de cajas y máquinas.
 - Energía por etapas: Baliza (180 kW), vapor con carbón y agua, paneles solares y acumuladores, generador de combustible y reactor nuclear.
 - Logística a distancia: puertos de drones con 6 canales.
