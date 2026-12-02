@@ -305,6 +305,73 @@ function beltFrame(tier, f) {
 }
 
 // ---------- Edificios ----------
+// Curva: entra por arriba y sale por la derecha (gira alrededor de la esquina superior derecha).
+function beltCurveFrame(tier, f) {
+  const c = canvas(S, S);
+  const x = c.getContext('2d');
+  const accent = tier === 2 ? '#8a5cd6' : '#3fa89a';
+  const cx = S, cy = 0;
+  const ring = (r0, r1, col) => {
+    x.fillStyle = col;
+    x.beginPath(); x.arc(cx, cy, r1, Math.PI / 2, Math.PI); x.arc(cx, cy, r0, Math.PI, Math.PI / 2, true); x.closePath(); x.fill();
+  };
+  ring(6, S - 6, '#26282b');
+  ring(12, S - 12, '#34373a');
+  // nervios radiales móviles
+  const step = Math.PI / 2 / 6;
+  const off = (f / BELT_FRAMES) * step;
+  for (let a = Math.PI - off; a > Math.PI / 2 - 0.01; a -= step) {
+    x.strokeStyle = '#2a2c2f'; x.lineWidth = 3;
+    x.beginPath(); x.moveTo(cx + Math.cos(a) * 12, cy + Math.sin(a) * 12); x.lineTo(cx + Math.cos(a) * (S - 12), cy + Math.sin(a) * (S - 12)); x.stroke();
+  }
+  // flecha en el centro de la curva
+  x.strokeStyle = accent; x.globalAlpha = 0.55; x.lineWidth = 3;
+  const am = Math.PI * 0.75, rm = S / 2;
+  const px = cx + Math.cos(am) * rm, py = cy + Math.sin(am) * rm;
+  x.save(); x.translate(px, py); x.rotate(am - Math.PI / 2 + Math.PI);
+  x.beginPath(); x.moveTo(-8, -6); x.lineTo(0, 2); x.lineTo(8, -6); x.stroke();
+  x.restore(); x.globalAlpha = 1;
+  // bordes
+  for (const [r0, r1] of [[2, 12], [S - 12, S - 2]]) {
+    ring(r0, r1, '#5d6166');
+    ring(r0 + 4, r0 + 6, accent);
+  }
+  return c;
+}
+
+function mirrorV(src) {
+  const c = canvas(src.width, src.height);
+  const x = c.getContext('2d');
+  x.translate(0, src.height); x.scale(1, -1);
+  x.drawImage(src, 0, 0);
+  return c;
+}
+
+// Cinta subterránea: boca del túnel. in = entra por la izquierda y baja; out = sale por la derecha.
+function tunnelSprite(out) {
+  const c = canvas(S, S);
+  const x = c.getContext('2d');
+  // media cinta visible
+  const b = beltFrame(1, 0);
+  if (out) x.drawImage(b, S / 2, 0, S / 2, S, S / 2, 0, S / 2, S);
+  else x.drawImage(b, 0, 0, S / 2, S, 0, 0, S / 2, S);
+  // capó metálico
+  const hx = out ? 4 : S / 2 - 6;
+  x.fillStyle = '#1e2022';
+  x.beginPath(); x.roundRect(hx, 2, S / 2 + 2, S - 4, 8); x.fill();
+  const g = x.createLinearGradient(hx, 0, hx + S / 2, 0);
+  g.addColorStop(0, out ? '#3a3d41' : '#7b8086'); g.addColorStop(1, out ? '#7b8086' : '#3a3d41');
+  x.fillStyle = g;
+  x.beginPath(); x.roundRect(hx + 2, 4, S / 2 - 2, S - 8, 7); x.fill();
+  x.fillStyle = '#c2632a';
+  for (let i = 0; i < 3; i++) x.fillRect(hx + 6 + i * 9, 8, 4, S - 16);
+  // boca oscura
+  x.fillStyle = '#0d0e10';
+  x.fillRect(out ? hx + S / 2 - 4 : hx, 12, 6, S - 24);
+  grime(x, S, S, 191, 0.1);
+  return c;
+}
+
 function minerSprite(tier, f) {
   const W = S * 2;
   const c = canvas(W, W);
@@ -992,6 +1059,11 @@ export function buildSprites() {
     const frames = [];
     for (let f = 0; f < BELT_FRAMES; f++) frames.push(beltFrame(tier, f));
     sp.belt[tier] = [0, 1, 2, 3].map((d) => frames.map((fr) => rotated(fr, d)));
+    const cf = []; for (let f = 0; f < BELT_FRAMES; f++) cf.push(beltCurveFrame(tier, f));
+    const cfm = cf.map(mirrorV);
+    // sp.curve[tier][dir][0 = entra por la izquierda relativa (desde dir+3... ) | 1 = por el otro lado][frame]
+    sp.curve = sp.curve || {};
+    sp.curve[tier] = [0, 1, 2, 3].map((d) => [cf.map((fr) => rotated(fr, d)), cfm.map((fr) => rotated(fr, d))]);
   }
   for (const tier of [1, 2]) {
     sp.miner[tier] = [0, 1, 2, 3].map((d) => Array.from({ length: 8 }, (_, f) => rotated(minerSprite(tier, f), d)));
@@ -1004,6 +1076,7 @@ export function buildSprites() {
   sp.press = [0, 1, 2, 3].map((d) => Array.from({ length: 8 }, (_, f) => rotated(pressSprite(f), d)));
   sp.assembler = [0, 1, 2, 3].map((d) => Array.from({ length: 12 }, (_, f) => rotated(assemblerSprite(f), d)));
   sp.port = portSprite();
+  sp.tunnel = { in: [0, 1, 2, 3].map((d) => rotated(tunnelSprite(false), d)), out: [0, 1, 2, 3].map((d) => rotated(tunnelSprite(true), d)) };
   sp.inserter = [0, 1, 2, 3].map((d) => rotated(inserterBase(), d));
   sp.launcher = Array.from({ length: 6 }, (_, k) => launcherSprite(k / 5));
   sp.drone = Array.from({ length: 6 }, (_, f) => droneSprite(f));
@@ -1050,6 +1123,8 @@ export function toolIcon(sp, type) {
     case 'genComb': img = sp.fuelgen[0]; break;
     case 'acumulador': img = sp.battery[4]; break;
     case 'puerto': img = sp.port; break;
+    case 'tunel': img = sp.tunnel.in[0]; break;
+    case 'brazo2': { x.drawImage(sp.inserter[0], 2, 2, 44, 44); x.strokeStyle = '#4fa0e0'; x.lineWidth = 4; x.beginPath(); x.moveTo(24, 24); x.lineTo(8, 12); x.stroke(); return c.toDataURL(); }
     case 'brazo': { x.drawImage(sp.inserter[0], 2, 2, 44, 44); x.strokeStyle = '#e0a23c'; x.lineWidth = 4; x.beginPath(); x.moveTo(24, 24); x.lineTo(8, 12); x.stroke(); return c.toDataURL(); }
     case 'catapulta': img = sp.launcher[3]; break;
     default: img = sp.chest;

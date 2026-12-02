@@ -306,7 +306,8 @@ export class Renderer {
         const tier = e.type === 'cinta2' ? 2 : 1;
         if (detail) {
           const f = ((t * e.def.speed * 4 * BELT_FRAMES) | 0) % BELT_FRAMES;
-          ctx.drawImage(sp.belt[tier][e.dir][f], x * TILE, y * TILE, TILE, TILE);
+          const img = e.curveIn >= 0 ? sp.curve[tier][e.dir][((e.curveIn - e.dir + 4) % 4) === 1 ? 0 : 1][f] : sp.belt[tier][e.dir][f];
+          ctx.drawImage(img, x * TILE, y * TILE, TILE, TILE);
         } else {
           ctx.fillStyle = '#2f3235';
           ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
@@ -325,9 +326,18 @@ export class Renderer {
         const e = ents[id];
         if (e.kind !== 'belt' || e.it.length === 0) continue;
         const dx = DX[e.dir], dy = DY[e.dir];
+        const ci = e.curveIn;
         for (let i = 0; i < e.it.length; i++) {
           const p = e.ip[i] - 0.5;
-          const cx = (x + 0.5 + dx * p) * TILE, cy = (y + 0.5 + dy * p) * TILE;
+          let cx, cy;
+          if (ci >= 0) {
+            // arco de un cuarto de vuelta alrededor de la esquina interior
+            const ix = DX[ci], iy = DY[ci];
+            const kx = x + 0.5 + (dx - ix) * 0.5, ky = y + 0.5 + (dy - iy) * 0.5;
+            const th = e.ip[i] * Math.PI / 2, co = Math.cos(th), si = Math.sin(th);
+            cx = (kx + 0.5 * (-dx * co + ix * si)) * TILE;
+            cy = (ky + 0.5 * (-dy * co + iy * si)) * TILE;
+          } else { cx = (x + 0.5 + dx * p) * TILE; cy = (y + 0.5 + dy * p) * TILE; }
           if (detail) ctx.drawImage(sp.itemByIndex[e.it[i]], cx - isz / 2, cy - isz / 2, isz, isz);
           else { ctx.fillStyle = sp.itemColor[e.it[i]]; ctx.fillRect(cx - 6, cy - 6, 12, 12); }
         }
@@ -358,7 +368,9 @@ export class Renderer {
       const s = e.size * TILE;
       const px = e.x * TILE, py = e.y * TILE;
       if (e.kind === 'pole') { ctx.drawImage(this.sp.pole, px, py, s, s); continue; }
-      if (e.kind === 'inserter') { this.drawInserter(e, detail); continue; }
+      if (e.kind === 'inserter') { this.drawInserter(e, detail); this.filterIcon(e, detail); continue; }
+      if (e.kind === 'underground') { this.drawTunnel(e, detail, state); continue; }
+      if (e.kind === 'splitter') { ctx.drawImage(sp.splitter[e.dir], px, py, s, s); this.filterIcon(e, detail); if (e.prio && detail) { ctx.fillStyle = '#f2c14a'; ctx.beginPath(); ctx.arc(px + s / 2 + DX[e.dir] * 11, py + s / 2 + DY[e.dir] * 11, 3, 0, 7); ctx.fill(); } continue; }
       ctx.fillStyle = 'rgba(0,0,0,0.35)';
       ctx.fillRect(px + 5, py + 7, s - 4, s - 4);
       ctx.drawImage(this.buildingSprite(e, t), px, py, s, s);
@@ -645,6 +657,40 @@ export class Renderer {
     ctx.beginPath(); ctx.arc(px + c - 2, py + c - 2, 3, 0, 7); ctx.fill();
   }
 
+  filterIcon(e, detail) {
+    if (!e.filter || !detail) return;
+    const { ctx, sp } = this;
+    const px = e.x * TILE, py = e.y * TILE;
+    ctx.fillStyle = 'rgba(15,17,19,0.8)';
+    ctx.beginPath(); ctx.arc(px + TILE - 7, py + 7, 7, 0, 7); ctx.fill();
+    ctx.drawImage(sp.items[e.filter], px + TILE - 13, py + 1, 12, 12);
+  }
+
+  drawTunnel(e, detail, state) {
+    const { ctx, sp } = this;
+    const px = e.x * TILE, py = e.y * TILE;
+    ctx.drawImage(sp.tunnel[e.mode][e.dir], px, py, TILE, TILE);
+    if (e.mode === 'in' && detail) {
+      const dx = DX[e.dir], dy = DY[e.dir];
+      const isz = TILE * 0.5;
+      for (let i = 0; i < e.it.length; i++) {
+        const p = e.ip[i];
+        if (p > 0.5 && !(e.pair && p >= e.len + 0.5)) continue;
+        const cx = (e.x + 0.5 + dx * (p - 0.5)) * TILE, cy = (e.y + 0.5 + dy * (p - 0.5)) * TILE;
+        ctx.drawImage(sp.itemByIndex[e.it[i]], cx - isz / 2, cy - isz / 2, isz, isz);
+      }
+    }
+    // unión visible al colocar o seleccionar
+    if (e.mode === 'in' && e.pair && (state.tool === 'tunel' || state.selected === e || state.selected === e.pair)) {
+      const o = e.pair;
+      ctx.strokeStyle = 'rgba(255,170,60,0.6)'; ctx.setLineDash([6, 6]); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px + TILE / 2, py + TILE / 2); ctx.lineTo(o.x * TILE + TILE / 2, o.y * TILE + TILE / 2); ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (!e.pair && detail) {
+      ctx.fillStyle = '#ff5a4a'; ctx.beginPath(); ctx.arc(px + 6, py + 6, 3, 0, 7); ctx.fill();
+    }
+  }
+
   drawInserter(e, detail) {
     const { ctx, sp } = this;
     const px = e.x * TILE, py = e.y * TILE;
@@ -680,6 +726,7 @@ export class Renderer {
       case 'chest': return sp.chest;
       case 'port': return sp.port;
       case 'inserter': return sp.inserter[e.dir];
+      case 'underground': return sp.tunnel[e.mode || 'in'][e.dir];
       case 'launcher': return sp.launcher[e.status === 'work' ? Math.min(5, Math.round(e.charge * 5 + (Math.sin(t * 8) > 0 ? 0.4 : 0))) : e.mods > 0 ? 1 : 0];
       case 'splitter': return sp.splitter[e.dir];
       case 'pole': return sp.pole;
@@ -705,7 +752,7 @@ export class Renderer {
     ctx.globalAlpha = 1;
     ctx.fillStyle = g.ok ? 'rgba(80,220,150,0.25)' : 'rgba(240,70,60,0.35)';
     ctx.fillRect(g.x * TILE, g.y * TILE, s, s);
-    if (!['belt', 'chest', 'pole', 'pipe', 'pump', 'boiler', 'generator', 'solar', 'battery', 'fuelgen', 'reactor', 'port', 'launcher'].includes(def.kind)) {
+    if (!['belt', 'chest', 'pole', 'pipe', 'pump', 'boiler', 'generator', 'solar', 'battery', 'fuelgen', 'reactor', 'port', 'launcher', 'underground'].includes(def.kind)) {
       const m = (def.size - 1) >> 1, sz = def.size;
       const out = [[g.x + sz, g.y + m], [g.x + sz - 1 - m, g.y + sz], [g.x - 1, g.y + sz - 1 - m], [g.x + m, g.y - 1]][g.dir];
       this.arrow(out[0], out[1], g.dir, 'rgba(255,190,80,0.95)');

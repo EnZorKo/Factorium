@@ -44,7 +44,7 @@ export class Game {
 
   on(fn) { this.listeners.add(fn); }
   emit(type, data) {
-    if (type === 'changed') this.powerDirty = true;
+    if (type === 'changed') { this.powerDirty = true; this.orderDirty = true; }
     for (const fn of this.listeners) fn(type, data);
   }
 
@@ -156,7 +156,8 @@ export class Game {
   // Devuelve al inventario lo que tiene dentro (sin coste del edificio).
   emptyInto(e) {
     const inv = this.inv;
-    if (e.kind === 'belt') { for (const t of e.it) inv[ITEM_IDS[t]]++; e.it.length = 0; e.ip.length = 0; }
+    if (e.kind === 'belt' || e.kind === 'underground') { for (const t of e.it) inv[ITEM_IDS[t]]++; e.it.length = 0; e.ip.length = 0; }
+    if (e.kind === 'underground' && e.pair) { e.pair.pair = null; e.pair = null; }
     if (e.kind === 'chest' || e.kind === 'port') { for (const k in e.store) inv[k] += e.store[k]; e.store = {}; e.total = 0; }
     if (e.kind === 'port' && e.fly && !e.fly.back) {
       inv[e.fly.item] += e.fly.n;
@@ -259,6 +260,22 @@ export class Game {
     }
   }
 
+  // Vuelve a emparejar entradas y salidas de cintas subterráneas (al cargar).
+  pairUnderground() {
+    const us = this.machines.filter((e) => e.kind === 'underground');
+    for (const e of us) { e.pair = null; e.len = 0; }
+    for (const e of us) {
+      if (e.mode !== 'in') continue;
+      for (let k = 1; k <= e.def.reach; k++) {
+        const o = this.entityAt(e.x + DX[e.dir] * k, e.y + DY[e.dir] * k);
+        if (o && o.kind === 'underground' && o.dir === e.dir) {
+          if (o.mode === 'out' && !o.pair) { e.pair = o; o.pair = e; e.len = k; }
+          break;
+        }
+      }
+    }
+  }
+
   // Ritmo por minuto de cada objeto en los últimos `buckets` tramos de 10 s.
   rates(buckets = 6) {
     const h = this.hist.slice(-buckets);
@@ -302,6 +319,19 @@ export class Game {
       for (let i = chain.length - 1; i >= 0; i--) depth.set(chain[i], base + (chain.length - 1 - i));
     }
     this.belts.sort((a, b) => depth.get(a) - depth.get(b));
+    // curvas: una cinta sin nada detrás y alimentada por un solo lado se dibuja y se comporta como curva
+    const feeds = (x, y, d) => {
+      const e = this.entityAt(x, y);
+      return !!e && ((e.kind === 'belt' && e.dir === d) || (e.kind === 'underground' && e.mode === 'out' && e.dir === d));
+    };
+    for (const b of this.belts) {
+      b.curveIn = -1;
+      const d = b.dir;
+      if (feeds(b.x - DX[d], b.y - DY[d], d)) continue;
+      const l = (d + 1) % 4, r = (d + 3) % 4; // sentido de viaje de quien entra por cada lado
+      const fl = feeds(b.x - DX[l], b.y - DY[l], l), fr = feeds(b.x - DX[r], b.y - DY[r], r);
+      if (fl !== fr) b.curveIn = fl ? l : r;
+    }
     this.orderDirty = false;
   }
 
@@ -536,7 +566,10 @@ export class Game {
       else if (e.kind === 'crafter') rec.push([e.recipe, e.inb, e.outCount, e.progress]);
       else if (e.kind === 'boiler' || e.kind === 'fuelgen' || e.kind === 'reactor') rec.push([e.fuelType, e.fuel, e.energy]);
       else if (e.kind === 'battery') rec.push(e.charge);
-      else if (e.kind === 'miner' || e.kind === 'splitter') rec.push(e.buf);
+      else if (e.kind === 'miner') rec.push(e.buf);
+      else if (e.kind === 'splitter') rec.push({ buf: e.buf, filter: e.filter, prio: e.prio });
+      else if (e.kind === 'inserter') rec.push({ filter: e.filter });
+      else if (e.kind === 'underground') rec.push({ m: e.mode, it: e.it.map((t, i) => [ITEM_IDS[t], +e.ip[i].toFixed(3)]) });
       ents.push(rec);
     }
     const w = this.world;
@@ -574,6 +607,9 @@ export class Game {
           e.it.push(n); e.ip.push(p);
         }
       } else if (e.kind === 'launcher') [e.mods, e.charge] = extra;
+      else if (e.kind === 'underground') { e.mode = extra.m; for (const [t, p] of extra.it) if (ITEM_NUM[t] != null) { e.it.push(ITEM_NUM[t]); e.ip.push(p); } }
+      else if (e.kind === 'splitter' && typeof extra === 'object') { e.buf = extra.buf; e.filter = extra.filter || null; e.prio = !!extra.prio; }
+      else if (e.kind === 'inserter') e.filter = extra.filter || null;
       else if (e.kind === 'chest') { e.store = extra; e.total = Object.values(extra).reduce((a, b) => a + b, 0); }
       else if (e.kind === 'port') {
         [e.mode, e.ch, e.store] = extra;
@@ -586,6 +622,7 @@ export class Game {
       else if (e.kind === 'battery') e.charge = extra;
       else e.buf = extra;
     }
+    g.pairUnderground();
     g.inv = Object.fromEntries(ITEM_IDS.map((id) => [id, data.inv[id] || 0]));
     g.stats = data.stats || g.stats;
     g.task = data.task || 0;
@@ -628,7 +665,29 @@ export function setItemNamer(fn) { itemName = fn; }
 
 function initEntity(e, g) {
   switch (e.kind) {
-    case 'belt': e.it = []; e.ip = []; break;
+    case 'belt': e.it = []; e.ip = []; e.curveIn = -1; break;
+    case 'underground': {
+      e.it = []; e.ip = []; e.mode = 'in'; e.pair = null; e.len = 0;
+      // si hay una entrada libre detrás (misma dirección, a 5 casillas o menos), esto es su salida
+      for (let k = 1; k <= e.def.reach; k++) {
+        const o = g.entityAt(e.x - DX[e.dir] * k, e.y - DY[e.dir] * k);
+        if (o && o.kind === 'underground' && o.dir === e.dir) {
+          if (o.mode === 'in' && !o.pair) { e.mode = 'out'; e.pair = o; o.pair = e; o.len = k; }
+          break;
+        }
+      }
+      if (e.mode === 'in') {
+        // ¿hay una salida suelta delante?
+        for (let k = 1; k <= e.def.reach; k++) {
+          const o = g.entityAt(e.x + DX[e.dir] * k, e.y + DY[e.dir] * k);
+          if (o && o.kind === 'underground' && o.dir === e.dir) {
+            if (o.mode === 'out' && !o.pair) { e.pair = o; o.pair = e; e.len = k; }
+            break;
+          }
+        }
+      }
+      break;
+    }
     case 'miner': {
       const tiles = g.minerTiles(e.x, e.y, e.size, e.def.res);
       e.res = g.world.resource[tiles[0]];
@@ -644,14 +703,14 @@ function initEntity(e, g) {
       break;
     case 'chest': e.store = {}; e.total = 0; break;
     case 'port': e.store = {}; e.total = 0; e.mode = 'send'; e.ch = 0; e.fly = null; e.wait = 0; e.reserved = 0; break;
-    case 'splitter': e.buf = null; e.rr = 0; break;
+    case 'splitter': e.buf = null; e.rr = 0; e.filter = null; e.prio = false; break;
     case 'boiler': e.fuelType = null; e.fuel = 0; e.energy = 0; e.water = 0; e.gens = []; e.burning = 0; break;
     case 'generator': e.boiler = null; e.avail = 0; break;
     case 'solar': e.status = 'idle'; break;
     case 'battery': e.charge = 0; e.status = 'idle'; break;
     case 'fuelgen': case 'reactor': e.fuelType = null; e.fuel = 0; e.energy = 0; e.burning = 0; e.water = 0; e.status = 'idle'; break;
     case 'launcher': e.mods = 0; e.charge = 0; e.fx = 0; break;
-    case 'inserter': e.progress = 0; e.held = null; break;
+    case 'inserter': e.progress = 0; e.held = null; e.filter = null; break;
     case 'hub': break;
   }
 }
@@ -673,7 +732,7 @@ function accept(g, e, item, travel) {
   switch (e.kind) {
     case 'belt': {
       if ((travel + 2) % 4 === e.dir) return false;
-      return insertOnBelt(e, item, travel === e.dir ? 0 : 0.5);
+      return insertOnBelt(e, item, travel === e.dir || travel === e.curveIn ? 0 : 0.5);
     }
     case 'furnace': {
       const r = FURNACE_RECIPES[item];
@@ -719,6 +778,14 @@ function accept(g, e, item, travel) {
     case 'splitter': {
       if (travel !== e.dir || e.buf) return false;
       e.buf = item;
+      return true;
+    }
+    case 'underground': {
+      if (e.mode !== 'in' || (travel + 2) % 4 === e.dir) return false;
+      if (e.it.length >= 4 * ((e.len || 0) + 2)) return false;
+      const n = e.ip.length;
+      if (n && e.ip[n - 1] < GAP) return false;
+      e.it.push(ITEM_NUM[item]); e.ip.push(0);
       return true;
     }
     case 'hub': {
@@ -872,10 +939,32 @@ function updateMachine(g, e) {
     }
     case 'splitter': {
       if (!e.buf) break;
-      const dirs = [e.dir, (e.dir + 3) % 4, (e.dir + 1) % 4];
-      for (let k = 0; k < 3; k++) {
-        const d = dirs[(e.rr + k) % 3];
-        if (g.pushTo(e.x + DX[d], e.y + DY[d], e.buf, d)) { e.buf = null; e.rr = (e.rr + k + 1) % 3; break; }
+      const front = e.dir, sides = [(e.dir + 3) % 4, (e.dir + 1) % 4];
+      // filtro: lo filtrado solo va delante y lo demás solo a los lados
+      let dirs = e.filter ? (e.buf === e.filter ? [front] : sides) : [front, ...sides];
+      if (e.prio && !e.filter && g.pushTo(e.x + DX[front], e.y + DY[front], e.buf, front)) { e.buf = null; break; }
+      if (e.prio && !e.filter) dirs = sides;
+      for (let k = 0; k < dirs.length; k++) {
+        const d = dirs[(e.rr + k) % dirs.length];
+        if (g.pushTo(e.x + DX[d], e.y + DY[d], e.buf, d)) { e.buf = null; if (dirs.length > 1) e.rr = (e.rr + k + 1) % dirs.length; break; }
+      }
+      break;
+    }
+    case 'underground': {
+      if (e.mode !== 'in') break;
+      const n = e.it.length;
+      if (!n) break;
+      const L = e.pair ? e.len + 1 : 0.5; // sin salida, se para en la boca
+      const ip = e.ip, step = e.def.speed / UPS;
+      let limit = L;
+      for (let i = 0; i < n; i++) {
+        const p = ip[i] + step;
+        ip[i] = p < limit ? p : (limit > ip[i] ? limit : ip[i]);
+        limit = ip[i] - GAP;
+      }
+      if (e.pair && ip[0] >= L) {
+        const o = e.pair;
+        if (g.pushTo(o.x + DX[o.dir], o.y + DY[o.dir], ITEM_IDS[e.it[0]], o.dir)) { e.it.shift(); ip.shift(); }
       }
       break;
     }
@@ -941,9 +1030,11 @@ function inserterMove(g, e) {
   const dst = g.entityAt(e.x + DX[e.dir], e.y + DY[e.dir]);
   if (!src || !dst || src === dst) return null;
   const d = e.dir;
+  const fl = e.filter;
   switch (src.kind) {
     case 'chest': case 'port': {
       for (const k in src.store) {
+        if (fl && k !== fl) continue;
         if (src.store[k] > 0 && accept(g, dst, k, d)) {
           if (--src.store[k] === 0) delete src.store[k];
           src.total--;
@@ -953,22 +1044,26 @@ function inserterMove(g, e) {
       return null;
     }
     case 'belt': {
-      if (!src.it.length) return null;
-      const k = ITEM_IDS[src.it[0]];
-      if (!accept(g, dst, k, d)) return null;
-      src.it.shift(); src.ip.shift();
-      return k;
+      // coge el primer objeto de la cinta que le sirva a la máquina de delante
+      const tried = new Set();
+      for (let i = 0; i < src.it.length; i++) {
+        const k = ITEM_IDS[src.it[i]];
+        if ((fl && k !== fl) || tried.has(k)) continue;
+        tried.add(k);
+        if (accept(g, dst, k, d)) { src.it.splice(i, 1); src.ip.splice(i, 1); return k; }
+      }
+      return null;
     }
     case 'furnace':
-      if (src.outCount > 0 && accept(g, dst, src.outType, d)) { src.outCount--; return src.outType; }
+      if (src.outCount > 0 && (!fl || fl === src.outType) && accept(g, dst, src.outType, d)) { src.outCount--; return src.outType; }
       return null;
     case 'crafter': {
       const out = src.recipe && RECIPES[src.recipe].out;
-      if (src.outCount > 0 && accept(g, dst, out, d)) { src.outCount--; return out; }
+      if (src.outCount > 0 && (!fl || fl === out) && accept(g, dst, out, d)) { src.outCount--; return out; }
       return null;
     }
     case 'miner': case 'splitter':
-      if (src.buf && accept(g, dst, src.buf, d)) { const k = src.buf; src.buf = null; return k; }
+      if (src.buf && (!fl || fl === src.buf) && accept(g, dst, src.buf, d)) { const k = src.buf; src.buf = null; return k; }
       return null;
   }
   return null;

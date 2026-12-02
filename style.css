@@ -155,3 +155,8 @@ canvas#game { position: fixed; inset: 0; touch-action: none; display: block; }
 .srow .sbars .sc { background: #ff7a5a; }
 .good { color: #5fe08a; }
 @media (max-width: 700px) { .srow { grid-template-columns: 20px 1fr 46px 46px 50px; } .srow .sbars { display: none; } }
+
+/* Selector de filtro */
+.filters { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 10px; }
+.filters .btn { padding: 3px; min-width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; }
+.filters img { width: 22px; height: 22px; }

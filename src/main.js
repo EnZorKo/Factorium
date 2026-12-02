@@ -211,6 +211,7 @@ class App {
 
   rotateEntity(e, d) {
     if (e.kind === 'hub') return;
+    if (e.kind === 'underground') { this.hintMsg('Para girar una cinta subterránea, quítala y ponla otra vez', true); return; }
     e.dir = (e.dir + d + 4) % 4;
     this.game.orderDirty = true;
   }
@@ -283,6 +284,13 @@ class App {
 
   // ---------- Panel de máquina ----------
   slot(item, n) { return `<span class="slot"><img src="${this.itemImg[item]}" alt="">${n}</span>`; }
+
+  filterPicker(e) {
+    let h = `<div class="help">Filtro: <b>${e.filter ? ITEMS[e.filter].name : 'ninguno'}</b></div><div class="filters">`;
+    h += `<button class="btn ${!e.filter ? 'active' : ''}" data-filter="">✕</button>`;
+    for (const id of ITEM_IDS) h += `<button class="btn ${e.filter === id ? 'active' : ''}" data-filter="${id}" title="${ITEMS[id].name}"><img src="${this.itemImg[id]}" alt=""></button>`;
+    return h + '</div>';
+  }
 
   renderSheet() {
     const e = this.state.selected;
@@ -373,9 +381,17 @@ class App {
         } else h += '<div class="help">¡Has completado los 4 lanzamientos! Veyra ya tiene su enlace orbital. Puedes seguir ampliando la fábrica.</div>';
         break;
       }
-      case 'inserter': h += `<div class="help">Coge de lo que tiene detrás (caja, cinta, horno, máquina) y lo deja en lo que tiene delante, en el sentido de la flecha. Unos ${(d.rate * 60).toFixed(0)} objetos por minuto.</div>`; break;
+      case 'inserter': h += `<div class="help">Coge de lo que tiene detrás (caja, cinta, horno, máquina) y lo deja en lo que tiene delante, en el sentido de la flecha. De una cinta coge solo lo que la máquina de delante necesita. Unos ${(d.rate * 60).toFixed(0)} objetos por minuto.</div>` + this.filterPicker(e); break;
       case 'belt': h += `<div class="help">${(d.speed * 60).toFixed(0)} objetos por minuto. Las cintas pueden recibir por los lados.</div>`; break;
-      case 'splitter': h += `<div class="help">Lo que entra por detrás sale por delante, izquierda y derecha, por turnos.</div>`; break;
+      case 'splitter':
+        h += `<div class="help">Lo que entra por detrás sale por delante, izquierda y derecha, por turnos.</div>`;
+        h += `<div class="row"><button class="btn ${e.prio ? 'active' : ''}" data-prio="1">${e.prio ? '★ Prioridad delante: sí' : '☆ Prioridad delante: no'}</button></div>`;
+        h += `<div class="help">Con prioridad, todo va delante y solo sobra a los lados cuando delante está lleno. Con filtro, ese objeto va solo delante y el resto a los lados.</div>`;
+        h += this.filterPicker(e);
+        break;
+      case 'underground':
+        h += `<div class="help">${e.mode === 'in' ? (e.pair ? `Entrada unida a su salida (${e.len} casillas). Dentro: ${e.it.length}` : '<span class="bad">Entrada sin salida: pon otra cinta subterránea delante, en la misma dirección, a 5 casillas o menos.</span>') : (e.pair ? 'Salida unida a su entrada.' : '<span class="bad">Salida sin entrada.</span>')}</div>`;
+        break;
     }
     const canCollect = ((e.kind === 'chest' || e.kind === 'port') && e.total) || (e.kind === 'furnace' && e.outCount) || (e.kind === 'crafter' && e.outCount);
     h += `<div class="row">${canCollect ? '<button class="btn primary" data-act="collect">Recoger</button>' : ''}
@@ -388,6 +404,8 @@ class App {
       const b = ev.target.closest('button');
       if (!b) return;
       if (b.dataset.mode) e.mode = b.dataset.mode;
+      if (b.dataset.prio) e.prio = !e.prio;
+      if (b.dataset.filter !== undefined) e.filter = b.dataset.filter || null;
       if (b.dataset.ch) e.ch = +b.dataset.ch;
       if (b.dataset.recipe) { this.game.setRecipe(e, b.dataset.recipe); this.invDirty = true; }
       const act = b.dataset.act;
@@ -756,7 +774,7 @@ class App {
       </div>
       <h2 style="margin-top:16px">Controles</h2>
       <div class="help">
-        <p><b>PC:</b> WASD mueve el dron (Mayús = rápido) · arrastrar mira el mapa · C vuelve al dron · rueda zoom · 1–9 edificios · clic coloca · arrastra para trazar cintas · <b>R</b> girar · clic derecho o <b>X</b> quitar · <b>Q</b>/Esc soltar · <b>H</b> hitos · <b>E</b> estadísticas · F3 rendimiento.</p>
+        <p><b>PC:</b> WASD mueve el dron (Mayús = rápido) · arrastrar mira el mapa · C vuelve al dron · rueda zoom · 1–9 edificios · clic coloca · arrastra para trazar cintas · <b>R</b> girar · clic derecho o <b>X</b> quitar · <b>Q</b> sobre un edificio copia su tipo (Q/Esc suelta) · arrastra cintas para hacer curvas solas · <b>H</b> hitos · <b>E</b> estadísticas · F3 rendimiento.</p>
         <p><b>Móvil y tablet:</b> joystick mueve el dron · un dedo mira el mapa · dos dedos zoom · elige edificio y toca para colocar · arrastra para trazar cintas · ⟳ girar, ✖ quitar, ✋ soltar.</p>
       </div>`);
     $('mHelp').onclick = () => this.openWelcome();

@@ -84,7 +84,7 @@ export class Input {
       case 'belt': this.beltStep(t.x, t.y); break;
       case 'erase': this.app.erase(t.x, t.y); break;
       case 'place':
-        if (p.type === 'mouse' && BUILDINGS[this.state.tool]?.size === 1) this.app.placeTool(t.x, t.y);
+        if (p.type === 'mouse' && BUILDINGS[this.state.tool]?.size === 1 && BUILDINGS[this.state.tool].kind !== 'underground') this.app.placeTool(t.x, t.y);
         break;
     }
     this.app.updatePreview();
@@ -139,7 +139,9 @@ export class Input {
     const last = this.beltLast;
     if (last && last.x === x && last.y === y) return;
     if (!last) {
-      this.app.placeTool(x, y, true);
+      // empezar sobre una cinta que ya existe: no la toques, solo continúa desde ella
+      const ex = this.game.entityAt(x, y);
+      if (!(ex && (ex.kind === 'belt' || ex.kind === 'pipe'))) this.app.placeTool(x, y, true);
       this.beltLast = { x, y };
       return;
     }
@@ -200,7 +202,11 @@ export class Input {
     if (down) this.keys.add(k); else { this.keys.delete(k); return; }
     if (e.repeat) return;
     if (k === 'r') this.app.rotate(e.shiftKey ? -1 : 1);
-    else if (k === 'q' || k === 'escape') this.app.selectTool(null);
+    else if (k === 'q' && !this.state.tool && this.state.hover) {
+      // cuentagotas: coge el tipo y la dirección del edificio bajo el ratón
+      const e = this.game.entityAt(this.state.hover.x, this.state.hover.y);
+      if (e && e.kind !== 'hub' && this.game.unlocked.has(e.type)) { this.app.selectTool(e.type); this.state.dir = e.dir; this.app.updatePreview(); }
+    } else if (k === 'q' || k === 'escape') this.app.selectTool(null);
     else if (k === 'x') this.app.toggleErase();
     else if (k === 'f3') { e.preventDefault(); this.app.toggleDebug(); }
     else if (k === 'h') this.app.openMilestones();
