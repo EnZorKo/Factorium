@@ -508,6 +508,27 @@ export class Renderer {
             const bx = px + s / 2, by = py + s / 2;
             ctx.beginPath(); ctx.moveTo(bx + 2, by - 8); ctx.lineTo(bx - 5, by + 1); ctx.lineTo(bx, by + 1); ctx.lineTo(bx - 2, by + 8); ctx.lineTo(bx + 5, by - 1); ctx.lineTo(bx, by - 1); ctx.closePath(); ctx.fill();
           }
+          // aviso para novatos: qué le falta a una máquina parada
+          if (detail && st === 'idle' && e.kind === 'crafter' && e.recipe) {
+            const r = RECIPES[e.recipe];
+            let lack = null;
+            for (const k in r.in) if ((e.inb[k] || 0) < r.in[k]) { lack = k; break; }
+            if (lack) {
+              ctx.globalAlpha = 0.55 + 0.35 * Math.sin(now * 3);
+              ctx.fillStyle = 'rgba(15,17,19,0.85)';
+              ctx.beginPath(); ctx.arc(px + s / 2, py + s / 2, 13, 0, 7); ctx.fill();
+              ctx.strokeStyle = '#f2c14a'; ctx.lineWidth = 2; ctx.stroke();
+              ctx.drawImage(sp.items[lack], px + s / 2 - 10, py + s / 2 - 10, 20, 20);
+            }
+          } else if (detail && st === 'full' && (e.kind === 'crafter' || e.kind === 'furnace' || e.kind === 'miner')) {
+            ctx.globalAlpha = blink;
+            ctx.fillStyle = 'rgba(15,17,19,0.85)';
+            ctx.beginPath(); ctx.arc(px + s / 2, py + s / 2, 11, 0, 7); ctx.fill();
+            ctx.fillStyle = '#ff5a4a';
+            ctx.font = 'bold 16px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText('!', px + s / 2, py + s / 2 + 1);
+            ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+          }
           ctx.globalAlpha = blink;
           ctx.fillStyle = '#111';
           ctx.beginPath(); ctx.arc(px + 9, py + s - 9, 5.5, 0, 7); ctx.fill();

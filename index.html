@@ -10,16 +10,12 @@
 <body>
   <canvas id="game"></canvas>
 
-  <div id="inv" class="hud"></div>
-
-  <div id="task" class="hud">
-    <div class="task-head"><span id="taskNum">Objetivo</span><button id="taskToggle" class="mini">–</button></div>
-    <div id="taskBody">
-      <div id="taskText"></div>
-      <div class="bar"><i id="taskBar"></i></div>
-      <div id="taskCount"></div>
-    </div>
+  <div id="task" class="hud" title="Objetivo actual">
+    <div id="taskText"></div>
+    <div class="tbar"><i id="taskBar"></i><span id="taskCount"></span></div>
   </div>
+
+  <div id="buildcard" class="hud hidden"></div>
 
   <canvas id="minimap" class="hud" title="Minimapa: toca para mirar ahí"></canvas>
   <button id="btnCenter" class="btn hud hidden" title="Volver al dron (C)">◎ Dron</button>
@@ -42,9 +38,13 @@
 
   <div id="hint" class="hud"></div>
 
-  <div id="toolbar" class="hud"></div>
+  <div id="buildbar" class="hud">
+    <div id="cats"></div>
+    <div id="toolbar"></div>
+  </div>
 
   <div id="actions" class="hud">
+    <button id="btnInv" class="btn big" title="Inventario (Tab)" aria-label="Inventario">🎒<i id="craftRing"></i></button>
     <button id="btnRotate" class="btn big" title="Girar (R)">⟳</button>
     <button id="btnErase" class="btn big" title="Borrar (X / clic derecho)">✖</button>
     <button id="btnCancel" class="btn big" title="Soltar herramienta (Q / Esc)">✋</button>

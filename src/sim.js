@@ -1,5 +1,5 @@
 // Simulación: edificios, cintas, flujo de objetos, yacimientos y progreso.
-import { BUILDINGS, FURNACE_RECIPES, RECIPES, RESOURCES, MILESTONES, START_INVENTORY, UPS, ITEM_IDS, REVEAL_R, FUEL, PUMP_BOILERS, BOILER_GENS, DAY_LEN, LAUNCHES, LAUNCH_CHARGE } from './config.js';
+import { HAND_RECIPES, HAND_SLOW, BUILDINGS, FURNACE_RECIPES, RECIPES, RESOURCES, MILESTONES, START_INVENTORY, UPS, ITEM_IDS, REVEAL_R, FUEL, PUMP_BOILERS, BOILER_GENS, DAY_LEN, LAUNCHES, LAUNCH_CHARGE } from './config.js';
 import { World, T_WATER } from './world.js';
 
 export const DX = [1, 0, -1, 0];
@@ -7,6 +7,7 @@ export const DY = [0, 1, 0, -1];
 const GAP = 0.25;          // separación mínima entre objetos en una cinta (4 por casilla)
 const MAX_ON_BELT = 4;
 const OUT_BUF = 20;
+const HAND_SET = new Set(HAND_RECIPES);
 const ITEM_NUM = Object.fromEntries(ITEM_IDS.map((id, i) => [id, i]));
 
 export class Game {
@@ -27,6 +28,7 @@ export class Game {
     this.stats = { mined: {}, built: {}, delivered: {} };
     this.task = 0;
     this.launches = 0;
+    this.craftQ = [];
     this.markers = [];
     this.depleted = new Set(); // casillas cuya cantidad cambió (para guardar)
     this.listeners = new Set();
@@ -57,13 +59,116 @@ export class Game {
 
   // ---------- Construcción ----------
 
+  // Lo que tienes para construir: tu inventario + todo lo guardado en cajas.
+  stock() {
+    if (this._stockTick === this.tick && this._stock) return this._stock;
+    const st = { ...this.inv };
+    for (const e of this.machines) if (e.kind === 'chest') for (const k in e.store) st[k] = (st[k] || 0) + e.store[k];
+    this._stock = st; this._stockTick = this.tick;
+    return st;
+  }
+  touchStock() { this._stock = null; }
+
   canAfford(cost) {
-    for (const k in cost) if ((this.inv[k] || 0) < cost[k]) return false;
+    const st = this.stock();
+    for (const k in cost) if ((st[k] || 0) < cost[k]) return false;
     return true;
   }
 
-  pay(cost) { for (const k in cost) this.inv[k] -= cost[k]; }
-  refund(cost) { for (const k in cost) this.inv[k] = (this.inv[k] || 0) + cost[k]; }
+  // Paga primero del inventario y lo que falte de las cajas (las más cercanas al dron primero).
+  pay(cost) {
+    let chests = null;
+    for (const k in cost) {
+      let need = cost[k];
+      const take = Math.min(need, this.inv[k] || 0);
+      this.inv[k] -= take; need -= take;
+      if (need <= 0) continue;
+      if (!chests) {
+        const d = this.drone;
+        chests = this.machines.filter((e) => e.kind === 'chest' && e.total > 0)
+          .sort((a, b) => Math.hypot(a.x - d.x, a.y - d.y) - Math.hypot(b.x - d.x, b.y - d.y));
+      }
+      for (const c of chests) {
+        const t = Math.min(need, c.store[k] || 0);
+        if (!t) continue;
+        c.store[k] -= t; c.total -= t; need -= t;
+        if (need <= 0) break;
+      }
+    }
+    this.touchStock();
+  }
+  refund(cost) { for (const k in cost) this.inv[k] = (this.inv[k] || 0) + cost[k]; this.touchStock(); }
+
+  // ---------- Fabricar a mano ----------
+  // Plan para conseguir 'cost': usa lo que hay y fabrica a mano las piezas que falten.
+  // force = fabricar 'cost' aunque ya lo tengas. Devuelve { use, crafts } o null.
+  planCraft(cost, force = false) {
+    const real = { ...this.stock() }, extra = {}, use = {}, crafts = [], eat = {};
+    const take = (k, v, top) => {
+      const fromExtra = Math.min(v, extra[k] || 0);
+      extra[k] = (extra[k] || 0) - fromExtra; v -= fromExtra;
+      if (!top) eat[k] = (eat[k] || 0) + fromExtra;
+      if (!(top && force)) {
+        const fromReal = Math.min(v, real[k] || 0);
+        real[k] -= fromReal; v -= fromReal;
+        if (!top) use[k] = (use[k] || 0) + fromReal;
+      }
+      if (v <= 0) return true;
+      if (!HAND_SET.has(k)) return false;
+      const r = RECIPES[k];
+      const times = Math.ceil(v / r.n);
+      for (const i in r.in) if (!take(i, r.in[i] * times, false)) return false;
+      crafts.push([k, times]);
+      extra[k] = (extra[k] || 0) + times * r.n - v;
+      if (!top) eat[k] = (eat[k] || 0) + v;
+      return true;
+    };
+    for (const k in cost) if (!take(k, cost[k], true)) return null;
+    return { use, crafts, eat };
+  }
+
+  // Encola lo que haga falta. Paga los materiales al empezar.
+  craft(cost, force = false) {
+    const p = this.planCraft(cost, force);
+    if (!p || !p.crafts.length) return false;
+    this.pay(p.use);
+    // eat = unidades de esta pieza que se gasta otra fabricación de la cola (no van al inventario)
+    for (const [k, n] of p.crafts) {
+      const e = Math.min(p.eat[k] || 0, n * RECIPES[k].n);
+      if (e) p.eat[k] -= e;
+      const last = this.craftQ[this.craftQ.length - 1];
+      if (last && last.r === k) { last.n += n; last.eat = (last.eat || 0) + e; } else this.craftQ.push({ r: k, n, t: 0, eat: e });
+    }
+    this.emit('craft');
+    return true;
+  }
+
+  // Cancela toda la cola y devuelve los materiales.
+  cancelCraft() {
+    for (const q of this.craftQ) {
+      const r = RECIPES[q.r];
+      for (const k in r.in) this.inv[k] += r.in[k] * q.n;
+    }
+    for (const q of this.craftQ) if (q.eat) this.inv[q.r] = Math.max(0, this.inv[q.r] - q.eat);
+    this.craftQ = [];
+    this.touchStock();
+    this.emit('craft');
+  }
+
+  stepCraft() {
+    const q = this.craftQ[0];
+    if (!q) return;
+    const r = RECIPES[q.r];
+    q.t += 1 / UPS;
+    if (q.t < r.time * HAND_SLOW) return;
+    q.t = 0; q.n--;
+    const eaten = Math.min(q.eat || 0, r.n);
+    q.eat = (q.eat || 0) - eaten;
+    this.inv[q.r] += r.n - eaten;
+    this.touchStock();
+    if (q.n <= 0) this.craftQ.shift();
+    this.emit('crafted', q.r);
+  }
 
   check(type, x, y, dir, free = false) {
     const def = BUILDINGS[type];
@@ -157,6 +262,7 @@ export class Game {
   // Devuelve al inventario lo que tiene dentro (sin coste del edificio).
   emptyInto(e) {
     const inv = this.inv;
+    this.touchStock();
     if (e.kind === 'belt' || e.kind === 'underground') { for (const t of e.it) inv[ITEM_IDS[t]]++; e.it.length = 0; e.ip.length = 0; }
     if (e.kind === 'underground' && e.pair) { e.pair.pair = null; e.pair = null; }
     if (e.kind === 'chest' || e.kind === 'port') { for (const k in e.store) inv[k] += e.store[k]; e.store = {}; e.total = 0; }
@@ -224,6 +330,7 @@ export class Game {
     const item = this.extract(k);
     if (item) {
       this.inv[item]++;
+      this.touchStock();
       this.stats.mined[item] = (this.stats.mined[item] || 0) + 1;
     }
     return item;
@@ -514,6 +621,7 @@ export class Game {
 
   step() {
     if (this.orderDirty) this.rebuildOrder();
+    if (this.craftQ.length) this.stepCraft();
     const w = this.world.w;
     const belts = this.belts;
     for (let k = 0; k < belts.length; k++) {
@@ -577,7 +685,7 @@ export class Game {
     const dep = [];
     for (const k of this.depleted) dep.push(k, w.amount[k]);
     return {
-      v: 2, seed: w.seed, size: w.w, tick: this.tick, inv: this.inv, milestone: this.milestone, task: this.task, launches: this.launches, markers: this.markers,
+      v: 2, seed: w.seed, size: w.w, tick: this.tick, inv: this.inv, milestone: this.milestone, task: this.task, launches: this.launches, markers: this.markers, craftQ: this.craftQ,
       stats: this.stats, drone: { x: this.drone.x, y: this.drone.y }, ents, dep, fog: packBits(w.explored),
     };
   }
@@ -629,6 +737,7 @@ export class Game {
     g.task = data.task || 0;
     g.launches = data.launches || 0;
     g.markers = data.markers || [];
+    g.craftQ = (data.craftQ || []).filter((q) => HAND_SET.has(q.r));
     if (data.drone) Object.assign(g.drone, data.drone);
     return g;
   }
@@ -659,8 +768,9 @@ function diffCost(a, b) {
 }
 
 function missing(g, cost) {
-  return Object.entries(cost).filter(([k, v]) => (g.inv[k] || 0) < v)
-    .map(([k, v]) => `${v - (g.inv[k] || 0)} ${itemName(k)}`).join(', ');
+  const st = g.stock();
+  return Object.entries(cost).filter(([k, v]) => (st[k] || 0) < v)
+    .map(([k, v]) => `${v - (st[k] || 0)} ${itemName(k)}`).join(', ');
 }
 let itemName = (k) => k;
 export function setItemNamer(fn) { itemName = fn; }

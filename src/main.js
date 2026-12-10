@@ -1,10 +1,11 @@
 // Arranque, bucle principal y la interfaz (HUD, dron, objetivos y paneles).
-import { BUILDINGS, ITEMS, ITEM_IDS, MILESTONES, RECIPES, RESOURCES, TASKS, TILE, UPS, REVEAL_R, MINE_RANGE, ROADMAP, FUEL, LAUNCHES } from './config.js';
+import { HAND_RECIPES, FURNACE_RECIPES, BUILDINGS, ITEMS, ITEM_IDS, MILESTONES, RECIPES, RESOURCES, TASKS, TILE, UPS, REVEAL_R, MINE_RANGE, ROADMAP, FUEL, LAUNCHES } from './config.js';
 import { Game, setItemNamer } from './sim.js';
 import { Renderer, PORT_CH, PORT_COLORS } from './render.js';
 import { Input } from './input.js';
 import { buildSprites, toolIcon } from './sprites.js';
 import { sfx, unlockAudio, isMuted, setMuted } from './audio.js';
+import { buildingRates, recipeRate, throughput, fmtRate, fmtKw } from './rates.js';
 import { saveLocal, loadLocal, clearLocal, exportFile, readFile } from './save.js';
 
 const $ = (id) => document.getElementById(id);
@@ -12,16 +13,31 @@ const escapeHtml = (t) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&l
 const AUTOSAVE_S = 30;
 const DIR_NAMES = ['→', '↓', '←', '↑'];
 const STATUS_TEXT = {
-  work: ['st-work', 'Trabajando'],
-  idle: ['st-idle', 'Esperando material'],
-  full: ['st-full', 'Salida atascada: conecta una cinta o máquina donde apunta la flecha'],
-  empty: ['st-empty', 'Yacimiento agotado: muévelo a otra veta'],
-  nopower: ['st-power', 'Sin energía: ponle un poste cerca conectado a la red'],
-  nowater: ['st-full', 'Sin agua: conéctala con tuberías a una bomba'],
-  nofuel: ['st-idle', 'Sin combustible: llévale carbón o coque'],
-  done: ['st-work', 'Proyecto final completado'],
-  nodest: ['st-full', 'Sin destino: pon otro puerto del mismo canal en modo Recibir (y con sitio)'],
+  work: ['st-work', 'Trabajando', '✔'],
+  idle: ['st-idle', 'Esperando material', '⏳'],
+  full: ['st-full', 'Salida atascada: conecta una cinta o máquina donde apunta la flecha', '⛔'],
+  empty: ['st-empty', 'Yacimiento agotado: muévelo a otra veta', '∅'],
+  nopower: ['st-power', 'Sin energía: ponle un poste cerca conectado a la red', '⚡'],
+  nowater: ['st-full', 'Sin agua: conéctala con tuberías a una bomba', '💧'],
+  nofuel: ['st-idle', 'Sin combustible: llévale carbón o coque', '🔥'],
+  done: ['st-work', 'Proyecto final completado', '★'],
+  nodest: ['st-full', 'Sin destino: pon otro puerto del mismo canal en modo Recibir (y con sitio)', '⛔'],
 };
+// Pestañas del menú de construcción.
+const CATS = [
+  ['log', 'Logística', ['belt', 'underground', 'splitter', 'inserter', 'chest', 'port']],
+  ['prod', 'Producción', ['miner', 'furnace', 'crafter', 'launcher']],
+  ['ene', 'Energía', ['pole', 'pump', 'pipe', 'boiler', 'generator', 'solar', 'battery', 'fuelgen', 'reactor', 'lamp']],
+];
+const SHORT = {
+  cinta: 'Cinta', cinta2: 'Cinta Mk2', cinta3: 'Cinta Mk3', tunel: 'Subterránea', divisor: 'Divisor', brazo: 'Brazo', brazo2: 'Brazo rápido',
+  brazoL: 'Brazo largo', caja: 'Caja', caja2: 'Caja grande', puerto: 'Puerto', taladro: 'Taladro', taladro2: 'Taladro Mk2', pozo: 'Pozo',
+  horno: 'Horno', horno2: 'Horno arco', prensa: 'Constructor', ensambladora: 'Ensambladora', ensambladora2: 'Ensambl. Mk2', refineria: 'Refinería',
+  centrifugadora: 'Centrifugadora', catapulta: 'Catapulta', poste: 'Poste', torre: 'Torre AT', bomba: 'Bomba', tuberia: 'Tubería', caldera: 'Caldera',
+  generador: 'Generador', solar: 'Panel solar', acumulador: 'Acumulador', genComb: 'Gen. combust.', reactor: 'Reactor', lampara: 'Lámpara',
+};
+const fmtNum = (n) => (n >= 10000 ? `${Math.floor(n / 1000)}k` : String(n));
+const catOf = (id) => (CATS.find((c) => c[2].includes(BUILDINGS[id].kind)) || CATS[0])[0];
 setItemNamer((k) => ITEMS[k].name);
 
 class App {
@@ -30,6 +46,7 @@ class App {
     this.itemImg = Object.fromEntries(ITEM_IDS.map((id) => [id, this.sprites.items[id].toDataURL()]));
     this.toolImg = {};
     for (const id of Object.keys(BUILDINGS)) if (!BUILDINGS[id].hidden) this.toolImg[id] = toolIcon(this.sprites, id);
+    this.cat = 'log';
     this.state = { tool: null, dir: 0, erase: false, hover: null, preview: null, guide: null, selected: null, mining: null };
     this.joy = { x: 0, y: 0 };
     this.freeCam = false;
@@ -64,7 +81,13 @@ class App {
   setGame(g) {
     this.game = g;
     g.on((type, data) => {
-      if (type === 'changed') this.invDirty = true;
+      if (type === 'changed' || type === 'craft') this.invDirty = true;
+      else if (type === 'crafted') {
+        this.invDirty = true;
+        const d = g.drone;
+        this.renderer.floater(data, d.x * TILE, d.y * TILE - 20);
+        sfx('click');
+      }
       else if (type === 'milestone') {
         this.toast(`Hito completado: ${data.name}. ¡Nuevos edificios abajo!`);
         sfx('milestone');
@@ -184,8 +207,12 @@ class App {
   selectTool(id) {
     this.state.tool = id;
     this.state.erase = false;
-    if (id) this.closeSheet();
+    if (id) {
+      this.closeSheet();
+      if (this.cat !== catOf(id)) { this.cat = catOf(id); this.buildToolbar(); }
+    }
     this.syncButtons();
+    this.renderBuildCard();
     this.updatePreview();
     this.hoverInfo();
   }
@@ -254,7 +281,7 @@ class App {
     if (!item) return null;
     this.invDirty = true;
     sfx('mine');
-    this.flashChip(item);
+    this.flashInv();
     const d = this.game.drone;
     this.renderer.floater(item, d.x * TILE, d.y * TILE - 20);
     return item;
@@ -271,6 +298,7 @@ class App {
       return;
     }
     if (e.kind === 'hub') { this.openMilestones(); return; }
+    if (this.state.tool) this.selectTool(null);
     this.state.selected = e;
     this.renderSheet();
   }
@@ -286,6 +314,21 @@ class App {
   // ---------- Panel de máquina ----------
   slot(item, n) { return `<span class="slot"><img src="${this.itemImg[item]}" alt="">${n}</span>`; }
 
+  // Filas "entrada/min → salida/min". e = máquina (para avisar si va más lenta por energía).
+  ratesHtml(lines, e, compact = false) {
+    if (!lines || !lines.length) return '';
+    const chip = ([k, v]) => k
+      ? `<span class="rchip"><img src="${this.itemImg[k]}" alt="" title="${ITEMS[k].name}"><b>${fmtRate(v)}</b><small>/min</small></span>`
+      : `<span class="rchip"><b>${fmtRate(v)}</b><small>/min de mineral</small></span>`;
+    let h = `<div class="rates ${compact ? 'compact' : ''}">`;
+    for (const l of lines) {
+      h += `<div class="rline">${l.ins.map(chip).join('')}${l.ins.length && l.outs.length ? '<span class="rarrow">→</span>' : ''}${l.outs.map(chip).join('')}${l.note ? `<small class="rnote">${l.note}</small>` : ''}</div>`;
+    }
+    h += '</div>';
+    if (e && e.net && e.net.ratio < 1 && e.def.power) h += `<div class="help bad">Ahora va al ${(e.net.ratio * 100) | 0}% por falta de energía</div>`;
+    return h;
+  }
+
   filterPicker(e) {
     let h = `<div class="help">Filtro: <b>${e.filter ? ITEMS[e.filter].name : 'ninguno'}</b></div><div class="filters">`;
     h += `<button class="btn ${!e.filter ? 'active' : ''}" data-filter="">✕</button>`;
@@ -298,8 +341,17 @@ class App {
     if (!e || this.game.ents[e.id] !== e) { this.closeSheet(); return; }
     const d = BUILDINGS[e.type];
     const st = STATUS_TEXT[e.status];
-    let h = `<h3>${d.name} ${DIR_NAMES[e.dir]}</h3>`;
-    if (st && e.kind !== 'chest' && e.kind !== 'belt' && e.kind !== 'splitter') h += `<div class="status ${st[0]}">● ${st[1]}</div>`;
+    let h = `<h3><img class="hicon" src="${this.toolImg[e.type]}" alt=""> ${d.name}</h3>`;
+    if (st && e.kind !== 'chest' && e.kind !== 'belt' && e.kind !== 'splitter') {
+      let txt = st[1];
+      if (e.kind === 'crafter' && e.status === 'idle' && e.recipe) {
+        const r = RECIPES[e.recipe];
+        const lack = Object.keys(r.in).filter((k) => (e.inb[k] || 0) < r.in[k]);
+        if (lack.length) txt = `Le falta: ${lack.map((k) => `<span class="chip-inline"><img src="${this.itemImg[k]}" alt="">${ITEMS[k].name}</span>`).join(' ')}`;
+      }
+      if (e.kind === 'furnace' && e.status === 'idle') txt = 'Esperando mineral: méteselo por cinta o con un brazo';
+      h += `<div class="bigstatus ${st[0]}"><span class="sico">${st[2]}</span><span>${txt}</span></div>`;
+    }
     const net = e.net;
     if (e.def.power || e.def.output || e.kind === 'pole' || e.kind === 'battery') {
       if (net) {
@@ -307,16 +359,17 @@ class App {
         h += `<div class="help">⚡ Red: puede dar <b>${net.cap.toFixed(0)} kW</b>${net.solar > 0 ? ` (solar ${net.solar.toFixed(0)})` : ''} · consume <b>${(net.lastDemand || 0).toFixed(0)} kW</b>${net.ratio < 1 ? ` · <span class="bad">las máquinas van al ${pct}%</span>` : ''}</div>`;
         if (net.battMax) h += `<div class="help">🔋 Acumuladores: ${(net.batt / 1000).toFixed(1)} / ${(net.battMax / 1000).toFixed(0)} MJ${net.discharge > 0 ? ` · aportando ${net.discharge.toFixed(0)} kW` : ''}</div>`;
       } else if (e.kind !== 'pole') h += `<div class="help bad">⚡ No está conectado a ninguna red</div>`;
-      if (e.def.power) h += `<div class="help">Consume ${e.def.power} kW</div>`;
+      if (e.def.power) h += `<div class="help">Consume ${fmtKw(e.def.power)}</div>`;
     }
     switch (e.kind) {
       case 'boiler': {
         h += `<div class="slots">${e.fuelType ? this.slot(e.fuelType, e.fuel) : '<span class="slot">sin combustible</span>'}</div>`;
+        h += this.ratesHtml(buildingRates('caldera'), e);
         h += `<div class="help">Agua: ${(e.water * 100).toFixed(0)}% · alimenta ${e.gens.length} de 2 generadores · quema carbón o coque (que le llegue por cinta).</div>`;
         break;
       }
-      case 'reactor': h += `<div class="slots">${e.fuelType ? this.slot(e.fuelType, e.fuel) : '<span class="slot">sin celdas</span>'}</div><div class="help">Agua: ${((e.water || 0) * 100).toFixed(0)}% · cada celda dura unos 13 minutos a plena carga.</div>`; break;
-      case 'fuelgen': h += `<div class="slots">${e.fuelType ? this.slot(e.fuelType, e.fuel) : '<span class="slot">sin combustible</span>'}</div><div class="help">Llévale Combustible por cinta. Da hasta 1500 kW.</div>`; break;
+      case 'reactor': h += this.ratesHtml(buildingRates('reactor'), e) + `<div class="slots">${e.fuelType ? this.slot(e.fuelType, e.fuel) : '<span class="slot">sin celdas</span>'}</div><div class="help">Agua: ${((e.water || 0) * 100).toFixed(0)}% · cada celda dura unos 13 minutos a plena carga.</div>`; break;
+      case 'fuelgen': h += this.ratesHtml(buildingRates('genComb'), e) + `<div class="slots">${e.fuelType ? this.slot(e.fuelType, e.fuel) : '<span class="slot">sin combustible</span>'}</div><div class="help">Llévale Combustible por cinta. Da hasta 1500 kW.</div>`; break;
       case 'generator': h += `<div class="help">${e.boiler ? `Recibe vapor de una caldera · da ${(e.avail || 0).toFixed(0)} kW disponibles` : '<span class="bad">Necesita una caldera tocándolo</span>'}</div>`; break;
       case 'solar': h += `<div class="help">Ahora da ${(e.def.output * (this.game.light || 0)).toFixed(0)} de 60 kW (${this.game.light > 0.02 ? 'de día' : 'de noche'}).</div>`; break;
       case 'battery': h += `<div class="help">Carga: ${((e.charge / e.def.capacity) * 100).toFixed(0)}% · ${e.status === 'work' ? 'cargando' : e.status === 'discharge' ? 'descargando' : 'en reposo'}</div>`; break;
@@ -328,7 +381,7 @@ class App {
         const w = this.game.world;
         let left = 0;
         for (const k of e.tiles) left += w.amount[k];
-        h += `<div class="slots">Extrae ${this.slot(e.item, (d.rate * 60).toFixed(0) + '/min')}</div>`;
+        h += this.ratesHtml(buildingRates(e.type, { item: e.item }), e);
         h += `<div class="help">Quedan <b>${left}</b> unidades en el yacimiento bajo el taladro.</div>`;
         break;
       }
@@ -337,7 +390,10 @@ class App {
         h += e.inType ? this.slot(e.inType, e.inCount) : '<span class="slot">vacío</span>';
         h += '<span class="arrow">→</span>';
         h += e.outCount ? this.slot(e.outType, e.outCount) : '<span class="slot">—</span>';
-        h += '</div><div class="help">Mineral de hierro → Lingote de hierro · Mineral de cobre → Lingote de cobre · 2 Carbón → Coque · 3 Lingote de hierro → Acero</div>';
+        h += '</div>';
+        const fin = e.inType || (e.outType && Object.keys(FURNACE_RECIPES).find((k) => FURNACE_RECIPES[k].out === e.outType));
+        h += fin ? this.ratesHtml(buildingRates(e.type, { inType: fin }), e) : '';
+        h += `<div class="help">Funde solo lo que le llegue:</div>${this.ratesHtml(buildingRates(e.type), null, true)}`;
         break;
       }
       case 'crafter': {
@@ -346,11 +402,13 @@ class App {
         h += Object.entries(r.in).map(([k, v]) => this.slot(k, `${e.inb[k]}/${v}`)).join('');
         h += `<span class="arrow">→</span>${this.slot(r.out, e.outCount)}</div>`;
         h += `<div class="bar"><i style="width:${(e.progress * 100) | 0}%"></i></div>`;
-        h += '<div class="recipes">';
+        h += this.ratesHtml([recipeRate(r, d.speed || 1)], e);
+        h += '<div class="help">Elige qué fabrica (ritmo por minuto):</div><div class="recipes">';
         for (const [rid, rr] of Object.entries(RECIPES)) {
           if (rr.machine !== (d.recipesOf || e.type)) continue;
-          const ins = Object.entries(rr.in).map(([k, v]) => `${v} ${ITEMS[k].name}`).join(' + ');
-          h += `<button class="btn ${rid === e.recipe ? 'active' : ''}" data-recipe="${rid}"><img src="${this.itemImg[rr.out]}" alt="">${rr.n > 1 ? rr.n + ' ' : ''}${ITEMS[rr.out].name} <small>(${ins}, ${rr.time}s)</small></button>`;
+          const rt = recipeRate(rr, d.speed || 1);
+          const ins = rt.ins.map(([k, v]) => `<span class="chip-inline"><img src="${this.itemImg[k]}" alt="">${fmtRate(v)}</span>`).join('');
+          h += `<button class="btn ${rid === e.recipe ? 'active' : ''}" data-recipe="${rid}"><img src="${this.itemImg[rr.out]}" alt=""><span class="rname">${ITEMS[rr.out].name}<br><small>${ins} → <b>${fmtRate(rt.outs[0][1])}/min</b></small></span></button>`;
         }
         h += '</div>';
         break;
@@ -384,8 +442,8 @@ class App {
         } else h += '<div class="help">¡Has completado los 4 lanzamientos! Veyra ya tiene su enlace orbital. Puedes seguir ampliando la fábrica.</div>';
         break;
       }
-      case 'inserter': h += `<div class="help">Coge de lo que tiene detrás (caja, cinta, horno, máquina) y lo deja en lo que tiene delante, en el sentido de la flecha. De una cinta coge solo lo que la máquina de delante necesita. Unos ${(d.rate * 60).toFixed(0)} objetos por minuto.</div>` + this.filterPicker(e); break;
-      case 'belt': h += `<div class="help">${(d.speed * 60).toFixed(0)} objetos por minuto. Las cintas pueden recibir por los lados.</div>`; break;
+      case 'inserter': h += `<div class="help">Coge de lo que tiene detrás (caja, cinta, horno, máquina) y lo deja en lo que tiene delante, en el sentido de la flecha. De una cinta coge solo lo que la máquina de delante necesita. Mueve hasta <b>${fmtRate(throughput(e.type))} objetos/min</b>.</div>` + this.filterPicker(e); break;
+      case 'belt': h += `<div class="help">Lleva hasta <b>${fmtRate(throughput(e.type))} objetos/min</b>. Puede recibir por los lados.</div>`; break;
       case 'splitter':
         h += `<div class="help">Lo que entra por detrás sale por delante, izquierda y derecha, por turnos.</div>`;
         h += `<div class="row"><button class="btn ${e.prio ? 'active' : ''}" data-prio="1">${e.prio ? '★ Prioridad delante: sí' : '☆ Prioridad delante: no'}</button></div>`;
@@ -450,8 +508,7 @@ class App {
     const g = this.game;
     const task = TASKS[g.task];
     if (!task) {
-      $('taskNum').textContent = 'Objetivos completados';
-      $('taskText').textContent = 'Has cumplido todos los objetivos. Queda la Catapulta orbital.';
+      $('taskText').textContent = '🎯 Objetivos completados · queda la Catapulta orbital';
       $('taskBar').style.width = '100%';
       $('taskCount').textContent = '';
       return;
@@ -471,30 +528,63 @@ class App {
       this.refreshTask();
       return;
     }
-    $('taskNum').textContent = `Objetivo ${g.task + 1} de ${TASKS.length}`;
     const text = `Entrega ${task.n} ${ITEMS[task.item].name} en la Baliza`;
-    if (this._taskText !== text) this._taskText = text, $('taskText').innerHTML = `<img src="${this.itemImg[task.item]}" alt="" style="width:20px;height:20px;vertical-align:-4px"> ${text}`;
+    if (this._taskText !== text) {
+      this._taskText = text;
+      $('task').title = `Objetivo ${g.task + 1} de ${TASKS.length}: ${text}. Llévalo por cinta a la Baliza.`;
+      $('taskText').innerHTML = `<span class="tnum">${g.task + 1}/${TASKS.length}</span><img src="${this.itemImg[task.item]}" alt=""><span class="ttext">Entrega <b>${task.n}</b> ${ITEMS[task.item].name}</span>`;
+    }
     $('taskBar').style.width = `${Math.min(100, (cur / task.n) * 100)}%`;
     $('taskCount').textContent = `${cur} / ${task.n}`;
   }
 
   // ---------- Textos de ayuda ----------
+  // Coste en fichas: icono, nombre, tienes/necesitas (rojo si falta).
   costHtml(cost) {
+    const st = this.game.stock();
     const parts = Object.entries(cost).map(([k, v]) => {
-      const have = this.game.inv[k] || 0;
-      return `<span class="${have < v ? 'bad' : ''}">${v} ${ITEMS[k].name}</span>`;
+      const have = st[k] || 0;
+      const ok = have >= v;
+      return `<span class="cchip ${ok ? 'ok' : 'no'}" title="${ITEMS[k].name}"><img src="${this.itemImg[k]}" alt=""><span class="cname">${ITEMS[k].name}</span><b>${v}</b><small>${ok ? '✔' : ''} tienes ${fmtNum(have)}</small></span>`;
     });
-    return parts.join(' · ') || 'gratis';
+    return parts.join('') || '<span class="cchip ok">Gratis</span>';
+  }
+
+  renderBuildCard() {
+    const id = this.state.tool;
+    const card = $('buildcard');
+    if (!id) { card.classList.add('hidden'); this._card = ''; return; }
+    const d = BUILDINGS[id], g = this.game;
+    const can = g.canAfford(d.cost);
+    const plan = can ? null : g.planCraft(d.cost);
+    let rates = '';
+    if (d.kind === 'belt' || d.kind === 'underground' || d.kind === 'inserter') rates = `<div class="rates"><div class="rline"><span class="rchip"><b>${fmtRate(throughput(id))}</b><small> objetos/min</small></span></div></div>`;
+    else if (d.output) rates = `<div class="rates"><div class="rline"><span class="rchip">⚡ <b>${fmtKw(d.output)}</b></span></div></div>`;
+    if (d.kind === 'miner' || d.kind === 'furnace' || d.kind === 'crafter' || d.kind === 'boiler' || d.kind === 'fuelgen' || d.kind === 'reactor') {
+      const lines = buildingRates(id);
+      rates = this.ratesHtml(d.kind === 'furnace' ? lines.slice(0, 2) : lines, null, true);
+    }
+    const power = d.power ? `<span class="pw">⚡ ${fmtKw(d.power)}</span>` : '';
+    let foot;
+    if (can) foot = `<div class="cfoot ok">✔ Toca el mapa para colocarlo${d.kind === 'belt' || d.kind === 'pipe' ? ' (arrastra para trazar)' : ''}</div>`;
+    else if (plan) {
+      const what = plan.crafts.filter(([k]) => d.cost[k]).map(([k, n]) => `${n * RECIPES[k].n} ${ITEMS[k].name}`).join(', ') || 'las piezas';
+      foot = `<button class="btn primary cfoot" data-craftfor="${id}">🛠 Fabricar a mano lo que falta (${what})</button>`;
+    } else foot = `<div class="cfoot no">Te faltan materiales (cuentan tu inventario y tus cajas)</div>`;
+    const h = `<div class="chead"><img src="${this.toolImg[id]}" alt=""><div><b>${d.name}</b>${power}<div class="cdesc">${d.desc}</div></div></div>${rates}<div class="costs">${this.costHtml(d.cost)}</div>${foot}`;
+    if (h !== this._card) {
+      this._card = h;
+      card.innerHTML = h;
+      const b = card.querySelector('[data-craftfor]');
+      if (b) b.onclick = () => { if (g.craft(BUILDINGS[b.dataset.craftfor].cost)) { this.toast('Fabricando a mano… mira el 🎒'); sfx('click'); } this.renderBuildCard(); };
+    }
+    card.classList.remove('hidden');
   }
 
   hoverInfo() {
     const s = this.state;
     if (s.erase) { this.hintHtml('Modo quitar: toca o arrastra sobre edificios. Recuperas todo el material.'); return; }
-    if (s.tool) {
-      const d = BUILDINGS[s.tool];
-      this.hintHtml(`<b>${d.name}</b> ${DIR_NAMES[s.dir]} · ${d.desc}${d.power ? ` (${d.power} kW)` : ''} <span class="cost">· ${this.costHtml(d.cost)}</span>`);
-      return;
-    }
+    if (s.tool) { this.hintHtml(''); return; }
     if (!s.hover) { this.hintHtml(''); return; }
     const w = this.game.world;
     if (w.inside(s.hover.x, s.hover.y)) {
@@ -535,10 +625,8 @@ class App {
     $('btnCenter').onclick = () => { this.freeCam = false; };
     $('panelClose').onclick = () => this.closePanel();
     $('sheetClose').onclick = () => this.closeSheet();
-    $('taskToggle').onclick = () => {
-      $('task').classList.toggle('collapsed');
-      $('taskToggle').textContent = $('task').classList.contains('collapsed') ? '+' : '–';
-    };
+    $('btnInv').onclick = () => this.toggleInventory();
+    $('task').onclick = () => this.toast(`${$('task').title}`);
     $('panel').addEventListener('pointerdown', (e) => { if (e.target.id === 'panel') this.closePanel(); });
     $('importFile').addEventListener('change', async (e) => {
       const f = e.target.files[0];
@@ -595,60 +683,127 @@ class App {
   }
 
   buildToolbar(fresh = []) {
+    this.fresh = new Set([...(this.fresh || []), ...fresh]);
+    if (fresh.length) this.cat = catOf(fresh[0]);
+    const cats = $('cats');
+    cats.innerHTML = '';
+    for (const [cid, name, kinds] of CATS) {
+      const ids = Object.keys(BUILDINGS).filter((id) => !BUILDINGS[id].hidden && this.game.unlocked.has(id) && kinds.includes(BUILDINGS[id].kind));
+      if (!ids.length) continue;
+      const b = document.createElement('button');
+      b.className = 'cat' + (this.cat === cid ? ' active' : '') + (ids.some((id) => this.fresh.has(id)) ? ' new' : '');
+      b.textContent = name;
+      b.onclick = () => { this.cat = cid; this.buildToolbar(); };
+      cats.appendChild(b);
+    }
     const tb = $('toolbar');
     tb.innerHTML = '';
+    const kinds = CATS.find((c) => c[0] === this.cat)[2];
     for (const [id, d] of Object.entries(BUILDINGS)) {
-      if (d.hidden || !this.game.unlocked.has(id)) continue;
+      if (d.hidden || !this.game.unlocked.has(id) || !kinds.includes(d.kind)) continue;
       const b = document.createElement('button');
-      b.className = 'btn tool' + (fresh.includes(id) ? ' new' : '');
+      b.className = 'btn tool' + (this.fresh.has(id) ? ' new' : '');
       b.dataset.id = id;
-      b.title = `${d.name} (${d.key})`;
-      b.innerHTML = `<span class="key">${d.key}</span><img src="${this.toolImg[id]}" alt="">`;
-      b.onclick = () => { b.classList.remove('new'); this.moving = null; this.selectTool(this.state.tool === id ? null : id); };
+      b.title = `${d.name}${d.key ? ` (${d.key})` : ''}`;
+      b.innerHTML = `${d.key ? `<span class="key">${d.key}</span>` : ''}<img src="${this.toolImg[id]}" alt=""><span class="tname">${SHORT[id] || d.name}</span>`;
+      b.onclick = () => { this.fresh.delete(id); b.classList.remove('new'); this.moving = null; this.selectTool(this.state.tool === id ? null : id); };
       tb.appendChild(b);
     }
     this.syncButtons();
   }
 
   syncButtons() {
+    const g = this.game;
     for (const b of $('toolbar').children) {
+      const cost = BUILDINGS[b.dataset.id].cost;
+      const can = g.canAfford(cost);
       b.classList.toggle('active', b.dataset.id === this.state.tool);
-      b.classList.toggle('poor', !this.game.canAfford(BUILDINGS[b.dataset.id].cost));
+      b.classList.toggle('poor', !can && !g.planCraft(cost));
+      b.classList.toggle('craftable', !can && !!g.planCraft(cost));
     }
     $('btnErase').classList.toggle('active', this.state.erase);
+    const next = g.nextMilestone();
+    $('btnMilestones').classList.toggle('ready', !!(next && next.cost && g.canAfford(next.cost)));
   }
 
   refreshInv() {
-    const inv = $('inv');
-    if (!this.chips) {
-      this.chips = {};
-      for (const id of ITEM_IDS) {
-        const c = document.createElement('div');
-        c.className = 'chip';
-        c.title = ITEMS[id].name;
-        c.innerHTML = `<img src="${this.itemImg[id]}" alt=""><span>0</span>`;
-        inv.appendChild(c);
-        this.chips[id] = c;
-      }
-    }
-    for (const id of ITEM_IDS) {
-      const n = this.game.inv[id] || 0;
-      const c = this.chips[id];
-      c.classList.toggle('hidden', n === 0 && !['ferrita', 'cobalina', 'musgo', 'lingFerrico', 'lingCobalina'].includes(id));
-      const span = c.lastChild;
-      const txt = String(n);
-      if (span.textContent !== txt) span.textContent = txt;
-    }
+    const g = this.game;
+    const q = g.craftQ[0];
+    const ring = $('craftRing');
+    if (q) {
+      const pct = (q.t / (RECIPES[q.r].time)) * 100;
+      ring.style.background = `conic-gradient(var(--teal) ${pct}%, transparent 0)`;
+      ring.className = 'on';
+      ring.dataset.n = g.craftQ.reduce((a, c) => a + c.n, 0);
+    } else ring.className = '';
     this.syncButtons();
-    if (!$('panel').classList.contains('hidden') && this.panelKind === 'milestones') this.openMilestones();
+    this.renderBuildCard();
+    if (this.panelKind === 'milestones') this.openMilestones();
+    if (this.panelKind === 'inv') this.openInventory();
   }
 
-  flashChip(id) {
-    const c = this.chips && this.chips[id];
-    if (!c) return;
-    c.classList.add('flash');
-    clearTimeout(c._t);
-    c._t = setTimeout(() => c.classList.remove('flash'), 200);
+  flashInv() {
+    const b = $('btnInv');
+    b.classList.add('flash');
+    clearTimeout(this._fl);
+    this._fl = setTimeout(() => b.classList.remove('flash'), 200);
+  }
+
+  // ---------- Inventario ----------
+  toggleInventory() {
+    if (this.panelKind === 'inv') this.closePanel(); else { this.invTab = this.invTab || 'inv'; this.openInventory(); }
+  }
+
+  openInventory(tab) {
+    if (tab) this.invTab = tab;
+    const g = this.game, st = g.stock();
+    let body = `<h2>🎒 Inventario</h2>
+      <div class="row tabs">${[['inv', 'Objetos'], ['craft', '🛠 Fabricar a mano']].map(([t, n]) => `<button class="btn ${this.invTab === t ? 'active' : ''}" data-tab="${t}">${n}</button>`).join('')}</div>`;
+    if (g.craftQ.length) {
+      body += '<div class="queue">';
+      g.craftQ.forEach((q, i) => {
+        const pct = i === 0 ? (q.t / RECIPES[q.r].time) * 100 : 0;
+        body += `<button class="qitem" data-cancel="1" title="Toca para cancelar"><img src="${this.itemImg[q.r]}" alt=""><b>${q.n}</b><i style="width:${pct}%"></i></button>`;
+      });
+      body += '<button class="btn" data-cancel="1">✕ Cancelar</button></div>';
+    }
+    if (this.invTab !== 'craft') {
+      const ids = ITEM_IDS.filter((k) => (st[k] || 0) > 0);
+      body += `<p class="help">Lo que llevas en el dron. Al construir se gasta de aquí y, si falta, de tus cajas. Lo que minas a mano y lo que llega a la Baliza viene aquí.</p><div class="igrid">`;
+      for (const k of ids) {
+        const inCh = st[k] - (g.inv[k] || 0);
+        body += `<div class="icell" title="${ITEMS[k].name}"><img src="${this.itemImg[k]}" alt=""><b>${fmtNum(g.inv[k] || 0)}</b>${inCh ? `<small>+${fmtNum(inCh)} 📦</small>` : ''}<span>${ITEMS[k].name}</span></div>`;
+      }
+      body += `</div>${ids.length ? '<p class="help">📦 = guardado en cajas (también cuenta para construir).</p>' : '<p class="help">Vacío. Mantén pulsado sobre un recurso cerca del dron para extraerlo.</p>'}`;
+    } else {
+      body += `<p class="help">Fabrica piezas con lo que tienes, sin máquina (más lento). Si faltan piezas intermedias, también las fabrica.</p><div class="crafts">`;
+      for (const rid of HAND_RECIPES) {
+        const r = RECIPES[rid];
+        const can1 = !!g.planCraft({ [rid]: r.n }, true);
+        const ins = Object.entries(r.in).map(([k, v]) => `<span class="cchip ${(st[k] || 0) >= v ? 'ok' : can1 ? 'mid' : 'no'}"><img src="${this.itemImg[k]}" alt="">${v}</span>`).join('');
+        const btns = [1, 5, 20].map((n) => `<button class="btn" data-craft="${rid}" data-n="${n}" ${g.planCraft({ [rid]: r.n * n }, true) ? '' : 'disabled'}>+${n * r.n}</button>`).join('');
+        body += `<div class="crow"><img src="${this.itemImg[rid]}" alt=""><div class="cinfo"><b>${ITEMS[rid].name}</b> <small>tienes ${fmtNum(st[rid] || 0)} · ${String(r.time).replace('.', ',')} s</small><div>${ins}</div></div><div class="cbtns">${btns}</div></div>`;
+      }
+      body += '</div><p class="help">Los lingotes, el acero y el coque solo se hacen en hornos.</p>';
+    }
+    const box = document.querySelector('.panel-box');
+    const scroll = this.panelKind === 'inv' ? box.scrollTop : 0;
+    if (this.panelKind !== 'inv' || this._invBody !== body) {
+      this._invBody = body;
+      this.showPanel('inv', body);
+      box.scrollTop = scroll;
+    }
+    $('panelBody').onclick = (ev) => {
+      const b = ev.target.closest('button');
+      if (!b) return;
+      if (b.dataset.tab) { this.openInventory(b.dataset.tab); return; }
+      if (b.dataset.cancel) { g.cancelCraft(); this.openInventory(); return; }
+      if (b.dataset.craft) {
+        const r = RECIPES[b.dataset.craft];
+        if (g.craft({ [b.dataset.craft]: r.n * +b.dataset.n }, true)) sfx('click');
+        this.openInventory();
+      }
+    };
   }
 
   // ---------- Paneles ----------
@@ -658,7 +813,7 @@ class App {
     $('panel').classList.remove('hidden');
   }
 
-  closePanel() { $('panel').classList.add('hidden'); this.panelKind = null; $('panelBody').onclick = null; }
+  closePanel() { $('panel').classList.add('hidden'); this.panelKind = null; this._invBody = null; $('panelBody').onclick = null; }
 
   openWelcome() {
     const touch = matchMedia('(pointer: coarse)').matches;
@@ -666,8 +821,10 @@ class App {
       <p>Eres un dron constructor. Tu misión: extraer los recursos del planeta y montar una fábrica cada vez más grande.</p>
       <div class="help">
         <p><b>Moverte:</b> ${touch ? 'joystick abajo a la izquierda · arrastra el mapa para mirar · dos dedos para zoom' : 'WASD o flechas · arrastra el mapa para mirar · rueda para zoom'}.</p>
-        <p><b>Extraer a mano:</b> acércate a un recurso y mantén pulsado encima.</p>
-        <p><b>Construir:</b> elige un edificio abajo y toca el mapa. Las máquinas sacan lo que producen por la flecha naranja: pon delante una cinta u otra máquina.</p>
+        <p><b>Extraer a mano:</b> acércate a un recurso y mantén pulsado encima. Va a tu inventario 🎒.</p>
+        <p><b>Construir:</b> elige un edificio abajo (Logística, Producción, Energía) y toca el mapa. La tarjeta te dice cuánto cuesta (en rojo lo que falta) y cuánto produce por minuto. Se paga de tu inventario y de tus cajas, estés donde estés.</p>
+        <p><b>Fabricar a mano:</b> en el 🎒 puedes hacer placas, engranajes y otras piezas sin máquina. Si a un edificio le faltan piezas, la tarjeta te ofrece fabricarlas.</p>
+        <p><b>Máquinas:</b> sacan lo que producen por la flecha naranja: pon delante una cinta u otra máquina. Si una se para, verás encima qué le falta.</p>
         <p><b>Energía:</b> taladros, hornos y fábricas necesitan electricidad. Al principio la Baliza da un poco a su alrededor; con postes la llevas más lejos. Después tendrás que montar tu central de vapor con carbón y agua.</p>
         <p><b>La niebla</b> esconde lo que aún no has explorado. Los yacimientos se agotan: tendrás que buscar más.</p>
         <p><b>Objetivo:</b> arriba a la izquierda verás qué entregar en la Baliza. Cómo lo consigas es cosa tuya.</p>
@@ -683,7 +840,7 @@ class App {
     let body = '';
     if (next && next.cost) {
       const rows = Object.entries(next.cost).map(([k, v]) => {
-        const have = Math.min(v, g.inv[k] || 0);
+        const have = Math.min(v, g.stock()[k] || 0);
         return `<div class="req"><img src="${this.itemImg[k]}" alt=""><div>${ITEMS[k].name}<div class="bar"><i style="width:${(have / v) * 100}%"></i></div></div><b>${have}/${v}</b></div>`;
       }).join('');
       const unl = next.unlocks.map((u) => BUILDINGS[u].name).join(', ');
@@ -698,7 +855,7 @@ class App {
       const need = LAUNCHES[g.launches];
       body += `<h2>Catapulta orbital</h2><p>Lanzamientos: <b>${g.launches} de ${LAUNCHES.length}</b>${need ? ` · el siguiente necesita ${need} Módulos orbitales` : ' · ¡completado!'}</p>`;
     } else if (!next) body += '<p class="help">Has desbloqueado todo.</p>';
-    body += `<p class="help">Los materiales salen de tu inventario. Llévalos a la Baliza con cintas: todo lo que entra se suma.</p><b>Completados</b><ul class="done-list">${done}</ul>`;
+    body += `<p class="help">Los materiales salen de tu inventario 🎒 y de tus cajas. Lo que llega a la Baliza por cinta va a tu inventario.</p><b>Completados</b><ul class="done-list">${done}</ul>`;
     const box = document.querySelector('.panel-box');
     const scroll = $('panel').classList.contains('hidden') ? 0 : box.scrollTop;
     this.showPanel('milestones', body);
