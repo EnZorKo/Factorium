@@ -210,4 +210,8 @@ export const TASKS = [
   { item: 'modulo',    n: 100, reward: {} },
 ];
 
+// Lo que se puede fabricar a mano desde el inventario (más lento que una máquina).
+export const HAND_RECIPES = ['chapa', 'eje', 'hilo', 'engranaje', 'bobina', 'bastidor', 'actuador', 'circuito', 'compuesto'];
+export const HAND_SLOW = 1; // multiplicador del tiempo de receta al fabricar a mano
+
 export const START_INVENTORY = { lingFerrico: 60, lingCobalina: 20, ferrita: 24 };
